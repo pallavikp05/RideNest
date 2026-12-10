@@ -3,12 +3,17 @@ import { Redirect, Stack } from 'expo-router';
 import { ActivityIndicator, View } from 'react-native';
 
 import { useTheme } from '@/hooks/use-theme';
+import { useRideStore } from '@/store/ride-store';
+import { loadDemoSession, loadPortalRolePreference } from '@/utils/portal-storage';
 
 export default function AuthRoutesLayout() {
   const { isSignedIn, isLoaded } = useAuth();
   const theme = useTheme();
+  const { demoSession, intendedPortalRole, userRole } = useRideStore();
+  const activeDemo = demoSession ?? loadDemoSession();
+  const isAuthenticated = Boolean(isSignedIn || activeDemo);
 
-  if (!isLoaded) {
+  if (!isLoaded && !activeDemo) {
     return (
       <View
         style={{
@@ -22,8 +27,10 @@ export default function AuthRoutesLayout() {
     );
   }
 
-  if (isSignedIn) {
-    return <Redirect href="/" />;
+  if (isAuthenticated) {
+    const preferred =
+      intendedPortalRole ?? loadPortalRolePreference() ?? activeDemo?.role ?? userRole;
+    return <Redirect href={preferred === 'driver' ? '/(home)/driver' : '/(home)/home'} />;
   }
 
   return <Stack screenOptions={{ headerShown: false }} />;

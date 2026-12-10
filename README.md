@@ -1,43 +1,69 @@
-# RideNest
+# RideNest — Rural-Focused Ride-Hailing Application
 
-RideNest is a rural ride-hailing app prototype built with Expo SDK 58, React Native, TypeScript, Expo Router, Clerk, Zustand and AsyncStorage. The rider and driver demo flows run with seeded sample data. External maps, server persistence and payments are kept clearly separate from the demo.
+RideNest is a cross-platform mobile and web ride-hailing application built for villages and small towns. It pairs a familiar rider booking experience with rural village-cluster driver matching, 2–24 hour advance ride pooling, 10–20 minute demand forecasting, and an empty-mile return-path profit converter.
 
-## Included flows
+## Tech Stack
 
-- Clerk email/password and Google sign-in from the existing auth screens.
-- Rider home with foreground location permission and a clear fallback when permission is denied or location is unavailable.
-- Destination entry, instant or advance booking (2–24 hours), vehicle selection, fare display and local demo booking history.
-- Driver preview with ranked request examples, editable village clusters, an explainable pickup/empty-return/return-task score, 15-minute market/school/recent-booking demand estimate, trip accept/complete states, parcel and shared-return task acceptance, and earnings labelled as pending until completion.
-- Side-by-side seeded comparison of nearest-driver and cluster matching using paid kilometres per trip, with formula and each scenario shown.
-- Neon schema for roles, clusters, driver availability, rides, bookings, payments, return tasks and state events.
+- **Mobile & Web App**: React Native, Expo (SDK 58), TypeScript
+- **Navigation**: Expo Router (file-based typed routes)
+- **Styling**: NativeWind (Tailwind CSS)
+- **Client State**: Zustand
+- **Authentication**: Clerk (`@clerk/expo` + `@clerk/backend` JWT verification) with Email & Google Sign-In
+- **Backend**: Expo API Routes (`src/app/api/*+api.ts`, WinterCG serverless functions)
+- **Database**: Serverless PostgreSQL on Neon (`@neondatabase/serverless`)
+- **Maps, Places & Routes**: Free OpenStreetMap (`react-native-maps` `UrlTile` on mobile, Leaflet + OpenStreetMap tiles on Web, Nominatim places/geocoding, and OSRM road routing — no Google Maps billing or API key required)
+- **Payments**: Stripe (`stripe` Checkout Sessions + server-side verification & webhook handler)
 
-## Run locally
+## Key Features
 
-```sh
+### Rider Flow
+- Email + password and Google OAuth authentication via Clerk.
+- Current live location lookup via `expo-location` with graceful permission-denied fallback and manual **Pick on Map** support.
+- Pickup & destination search via server-proxied **OpenStreetMap Nominatim** (`/api/maps/places` & `/api/maps/geocode`).
+- Route, driver markers, and server-authoritative INR fare estimate via **OSRM OpenStreetMap Routing** (`/api/maps/directions`).
+- **Instant** or **2–24 hour Advance Booking** with automatic shared-pool matching on compatible cluster/corridor/direction/time/capacity without increasing rider fares.
+- **Stripe Checkout** payment flow with server-side `PaymentStatus` verification before marking bookings `paid`, plus Cash fallback when Stripe keys are not yet set.
+- Persistent **Ride History** (`/my-rides`) and ride cancellation (`/api/bookings/[id]/cancel`).
+
+### Driver & Rural Optimization Features
+- **Village Cluster Matching**: Ranks available drivers using pickup distance, likelihood of avoiding an empty return trip, and availability of return-path tasks along the corridor.
+- **10–20 Minute Cluster Demand Forecast** (`/api/rural/demand`): Editable rule-based forecast (`src/constants/rural.ts`) combining market days, school hours, and persisted recent bookings.
+- **Empty-Mile Profit Converter** (`/api/driver/return-tasks`): Lists eligible **Parcel Delivery** and **Shared Return Ride** tasks with detour & earning info; strictly counts only completed tasks as earned income.
+- **Nearest-Driver vs Cluster Comparison Demo** (`/rural-demo`): Side-by-side comparison measuring paid kilometres per trip across 4 shared seeded scenarios with transparent formula and assumptions.
+
+## Environment Variables
+
+Copy `.env.example` to `.env` and fill in your credentials. Never commit `.env`.
+
+| Variable | Scope | Purpose |
+| --- | --- | --- |
+| `EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY` | Client + Server | Clerk publishable key & JWKS verification |
+| `EXPO_PUBLIC_API_ORIGIN` | Client (optional) | Deployed Expo API Routes origin |
+| `CLERK_SECRET_KEY` | Server only | Clerk backend session verification |
+| `DATABASE_URL` | Server only | Neon PostgreSQL connection string |
+| `STRIPE_SECRET_KEY` | Server only | Stripe Checkout session creation & verification |
+| `STRIPE_WEBHOOK_SECRET` | Server only | Stripe webhook signature verification |
+
+> **Development / Demo Fallback Boundaries:** OpenStreetMap tiles, Nominatim geocoding/places, and OSRM routing require no API keys or billing (falling back cleanly to Haversine distance estimation if OSRM is unreachable offline). When `DATABASE_URL` or `STRIPE_SECRET_KEY` is omitted, RideNest activates clearly labeled development boundaries (in-memory store fallback and Cash payment option) and never claims simulated responses are live production results.
+
+## Database Setup (Neon PostgreSQL)
+
+1. Create a database in [Neon](https://neon.tech) and set `DATABASE_URL` in `.env`.
+2. Run [`db/schema.sql`](db/schema.sql) and [`db/seed.sql`](db/seed.sql) in the Neon SQL Editor (or let `src/server/db.ts` bootstrap tables and seed clusters/drivers/return-tasks automatically on first API request).
+
+## Run Locally
+
+```bash
 npm install
 npx expo start
-npx expo lint
-npx tsc --noEmit
 ```
 
-Set up `.env` from `.env.example`. The current workspace is offline, so the SDK-compatible `expo-location` dependency was added to the manifest but could not be downloaded into `node_modules` here. Run `npx expo install expo-location` when package registry access is available. The project also needs NativeWind before it can use the requested Tailwind styling system; current screens use React Native `StyleSheet` so the prototype remains buildable with the checked-in dependency set.
+- Run **`npx expo start --web`** or press **`w`** for Web (starts Expo Router server + `/api/*` API routes on `http://localhost:8081` with free OpenStreetMap).
+- Scan the QR code in **Expo Go** or run a development build (`npx expo run:android` / `npx expo run:ios`) for native `react-native-maps` OpenStreetMap rendering.
 
-## Services and environment
+## Verification
 
-- `EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY`: Clerk publishable key. Configure Clerk email/password and Google OAuth in the Clerk dashboard.
-- `CLERK_SECRET_KEY`: server-only Clerk key for verifying sessions in the deployed API.
-- `DATABASE_URL`: server-only Neon PostgreSQL connection string. Apply [`database/schema.sql`](database/schema.sql) in the Neon SQL editor.
-- `EXPO_PUBLIC_GOOGLE_MAPS_API_KEY`: restricted mobile Maps/Places key for native map rendering and place autocomplete.
-- `GOOGLE_MAPS_API_KEY`: server-restricted key for Directions and server-side route/fare calculation.
-- `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`: server-only Stripe keys. Verify webhook events before recording a successful payment.
-- `EXPO_PUBLIC_API_ORIGIN`: deployed Expo API Routes origin used by native builds.
-
-Never put Clerk secret, Neon connection, Google server, or Stripe secret keys in `EXPO_PUBLIC_*` variables. The local ride booking is explicitly a demo request: it does not assign a real driver or charge a card. The route card and fares are indicative placeholders until Directions API results are connected. Real Stripe Checkout/PaymentSheet and server-side payment verification are not implemented in this offline workspace. Do not treat local AsyncStorage ride history as a production database.
-
-## Backend completion steps
-
-The project is configured with Expo Router server output, but the current codebase has no working Neon/Stripe API routes yet. Before accepting real rides, implement and deploy authenticated Expo API Routes that verify Clerk tokens, derive rider/driver identity from the token, validate status transitions and fare server-side, write only through `DATABASE_URL`, query Google Places/Directions server-side, create Stripe intents, and mark payments paid only from a verified Stripe webhook. Apply role-aware row-level security and never accept client supplied payment state, fare or driver availability as authoritative.
-
-Advance pooling policy represented in the demo is: same village cluster, same cardinal travel direction, no more than 30 minutes apart, and combined seat demand within vehicle capacity. Confirm route corridor overlap using live Directions polylines before offering a real shared fare. Fare must remain the original solo fare or lower when pooled.
-
-The matching weights, cluster definitions, demand forecast rules, and comparison inputs are in [`src/constants/rural.ts`](src/constants/rural.ts). Demo data is illustrative and not evidence of live service performance.
+```bash
+npx tsc --noEmit
+npx expo lint
+```
