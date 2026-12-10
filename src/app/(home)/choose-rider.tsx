@@ -1,421 +1,318 @@
-import { Redirect, router, useLocalSearchParams } from 'expo-router';
-import { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Redirect, router } from 'expo-router';
+import { useEffect, useMemo, useState } from 'react';
+import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { RIDE_OPTIONS } from '@/constants/rides';
+import { RideMap } from '@/components/ride-map';
+import { useClerkToken } from '@/hooks/use-clerk-token';
+import { RideNestApi } from '@/services/api';
+import { useRideStore } from '@/store/ride-store';
+
+const PRESET_HOURS = [2, 4, 8, 12, 24] as const;
 
 export default function ChooseRiderScreen() {
-  const { destination } = useLocalSearchParams<{ destination?: string }>();
-  const [selectedRide, setSelectedRide] = useState<string>('nest');
-  const [bookingType, setBookingType] = useState<'instant' | 'advance'>('instant');
-  const [hoursAhead, setHoursAhead] = useState(2);
-  const place = typeof destination === 'string' ? destination.trim() : '';
+  const getToken = useClerkToken();
 
-  if (!place) {
+  const {
+    pickup,
+    destination,
+    liveLocation,
+    nearbyDrivers,
+    routeQuote,
+    selectedTier,
+    seatsRequested,
+    bookingType,
+    hoursAhead,
+    setRouteQuote,
+    setSelectedTier,
+    setSeatsRequested,
+    setBookingType,
+    setHoursAhead,
+  } = useRideStore();
+
+  const [isRefreshingQuote, setIsRefreshingQuote] = useState(false);
+  const [quoteError, setQuoteError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!pickup || !destination) return;
+    let active = true;
+    void (async () => {
+      setIsRefreshingQuote(true);
+      setQuoteError(null);
+      try {
+        const token = await getToken();
+        const quote = await RideNestApi.getDirectionsAndFares(token, {
+          pickupLat: pickup.lat,
+          pickupLng: pickup.lng,
+          dropLat: destination.lat,
+          dropLng: destination.lng,
+          pickupLabel: pickup.label,
+          dropLabel: destination.label,
+          bookingType,
+          hoursAhead: bookingType === 'advance' ? hoursAhead : undefined,
+          seatsRequested,
+        });
+        if (active) setRouteQuote(quote);
+      } catch (err) {
+        if (active) {
+          setQuoteError(err instanceof Error ? err.message : 'Could not update fare quote.');
+        }
+      } finally {
+        if (active) setIsRefreshingQuote(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [
+    bookingType,
+    destination,
+    getToken,
+    hoursAhead,
+    pickup,
+    seatsRequested,
+    setRouteQuote,
+  ]);
+
+  const driverMarkers = useMemo(
+    () =>
+      nearbyDrivers.map((d) => ({
+        id: d.id,
+        label: d.name,
+        lat: d.currentLat,
+        lng: d.currentLng,
+        vehicleType: d.vehicleType,
+      })),
+    [nearbyDrivers]
+  );
+
+  if (!pickup || !destination || !routeQuote) {
     return <Redirect href="/(home)/home" />;
   }
 
-  const selected = RIDE_OPTIONS.find((ride) => ride.id === selectedRide);
+  const selectedEstimate =
+    routeQuote.estimates.find((item) => item.tierId === selectedTier) ?? routeQuote.estimates[0];
 
   return (
-    <SafeAreaView style={styles.safeArea}>
-      <View style={styles.header}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Go back"
-          onPress={() => router.back()}
-          style={styles.backButton}>
-          <Text style={styles.backArrow}>‹</Text>
-        </Pressable>
-        <View style={styles.headerCopy}>
-          <Text style={styles.headerTitle}>Choose your ride</Text>
-          <Text style={styles.headerSubtitle}>A great ride is close by</Text>
+    <SafeAreaView className="flex-1 bg-slate-50">
+      <View className="mx-auto w-full max-w-xl flex-1">
+        {/* Top bar */}
+        <View className="flex-row items-center justify-between px-5 py-3">
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => router.back()}
+            className="h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white">
+            <Text className="text-2xl font-bold text-slate-700">‹</Text>
+          </Pressable>
+          <View className="items-center">
+            <Text className="text-base font-extrabold text-slate-900">Choose Ride & Schedule</Text>
+            <Text className="text-[11px] text-slate-500">
+              {routeQuote.cluster.name} · {routeQuote.cluster.corridor}
+            </Text>
+          </View>
+          <View className="w-10" />
         </View>
-        <View style={styles.headerSpacer} />
-      </View>
 
-      <View style={styles.destinationCard}>
-        <View style={styles.routeIcon}>
-          <View style={styles.originDot} />
-          <View style={styles.routeDashes} />
-          <View style={styles.destSquare} />
-        </View>
-        <View style={styles.destinationCopy}>
-          <Text style={styles.destinationLabel}>YOUR DESTINATION</Text>
-          <Text style={styles.destinationName} numberOfLines={1}>{place}</Text>
-          <Text style={styles.destinationAddress}>From current location · 2.4 mi</Text>
-        </View>
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => router.back()}
-          style={styles.destinationEdit}>
-          <Text style={styles.destinationEditText}>EDIT</Text>
-        </Pressable>
-      </View>
+        <ScrollView
+          contentContainerClassName="px-5 pb-6"
+          showsVerticalScrollIndicator={false}>
+          <RideMap
+            pickupLat={pickup.lat}
+            pickupLng={pickup.lng}
+            pickupLabel={pickup.label}
+            dropLat={destination.lat}
+            dropLng={destination.lng}
+            dropLabel={destination.label}
+            liveLat={liveLocation?.lat}
+            liveLng={liveLocation?.lng}
+            driverMarkers={driverMarkers}
+            routeCoordinates={routeQuote.directions.coordinates}
+            distanceKm={routeQuote.directions.distanceKm}
+            durationMin={routeQuote.directions.durationMin}
+            routeSource={routeQuote.directions.source}
+            clusterName={routeQuote.cluster.name}
+          />
 
-      <ScrollView
-        contentContainerStyle={styles.listContent}
-        showsVerticalScrollIndicator={false}>
-        <Text style={styles.sectionHeading}>Ride options</Text>
-        <Text style={styles.sectionDescription}>Pick the ride that feels right</Text>
+          {/* Booking Type */}
+          <Text className="mt-5 text-sm font-extrabold text-slate-900">Booking Mode</Text>
+          <View className="mt-2 flex-row gap-2.5">
+            {(['instant', 'advance'] as const).map((mode) => {
+              const active = bookingType === mode;
+              return (
+                <Pressable
+                  key={mode}
+                  onPress={() => setBookingType(mode)}
+                  className={`flex-1 rounded-2xl border p-3.5 ${
+                    active ? 'border-emerald-600 bg-emerald-50' : 'border-slate-200 bg-white'
+                  }`}>
+                  <Text
+                    className={`text-sm font-extrabold ${
+                      active ? 'text-emerald-800' : 'text-slate-700'
+                    }`}>
+                    {mode === 'instant' ? 'Instant Ride' : 'Advance Pool (2–24h)'}
+                  </Text>
+                  <Text className="mt-1 text-[11px] text-slate-500">
+                    {mode === 'instant'
+                      ? 'Cluster-matched nearby driver'
+                      : 'Pool compatible cluster rides · same fare'}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
 
-        <View style={styles.bookingChoices}>
-          {(['instant', 'advance'] as const).map((type) => <Pressable key={type} onPress={() => setBookingType(type)} style={[styles.bookingChoice, bookingType === type && styles.bookingChoiceActive]}>
-            <Text style={[styles.bookingChoiceTitle, bookingType === type && styles.bookingChoiceTitleActive]}>{type === 'instant' ? 'Ride now' : 'Book ahead'}</Text>
-            <Text style={styles.bookingChoiceDetail}>{type === 'instant' ? 'Find an available driver' : 'Choose 2–24 hours ahead'}</Text>
-          </Pressable>)}
-        </View>
-        {bookingType === 'advance' ? <View style={styles.timeCard}><Text style={styles.sectionDescription}>Pickup in how many hours?</Text><View style={styles.hoursRow}>{[2, 4, 8, 12, 24].map((hours) => <Pressable key={hours} onPress={() => setHoursAhead(hours)} style={[styles.hourPill, hoursAhead === hours && styles.hourPillActive]}><Text style={[styles.hourText, hoursAhead === hours && styles.hourTextActive]}>{hours}h</Text></Pressable>)}</View><Text style={styles.poolNote}>We’ll check for a compatible shared ride in your village cluster. Pooling does not add to your fare.</Text></View> : null}
-
-        {RIDE_OPTIONS.map((ride) => {
-          const isSelected = selectedRide === ride.id;
-          return (
-            <Pressable
-              key={ride.id}
-              accessibilityRole="radio"
-              accessibilityState={{ selected: isSelected }}
-              onPress={() => setSelectedRide(ride.id)}
-              style={({ pressed }) => [
-                styles.rideCard,
-                isSelected && styles.selectedRideCard,
-                pressed && styles.pressed,
-              ]}>
-              <View style={[styles.rideMark, isSelected && styles.selectedRideMark]}>
-                <Text style={[styles.rideMarkText, isSelected && styles.selectedRideMarkText]}>
-                  {ride.mark}
+          {/* 2-24h Advance Picker */}
+          {bookingType === 'advance' ? (
+            <View className="mt-3 rounded-2xl border border-slate-200 bg-white p-3.5">
+              <View className="flex-row items-center justify-between">
+                <Text className="text-xs font-extrabold text-slate-800">
+                  Schedule pickup ({hoursAhead} hours ahead)
                 </Text>
-              </View>
-              <View style={styles.rideCopy}>
-                <View style={styles.rideNameRow}>
-                  <Text style={styles.rideName}>{ride.name}</Text>
-                  {ride.id === 'nest' ? (
-                    <View style={styles.popularPill}>
-                      <Text style={styles.popularText}>POPULAR</Text>
-                    </View>
-                  ) : null}
-                </View>
-                <Text style={styles.rideSubtitle}>{ride.subtitle}</Text>
-                <View style={styles.rideMeta}>
-                  <Text style={styles.rideMetaText}>{ride.eta} away</Text>
-                  <View style={styles.metaDot} />
-                  <Text style={styles.rideMetaText}>{ride.seats}</Text>
-                </View>
-              </View>
-              <View style={styles.priceColumn}>
-                <Text style={styles.ridePrice}>{ride.price}</Text>
-                <View style={[styles.radio, isSelected && styles.radioSelected]}>
-                  {isSelected ? <View style={styles.radioDot} /> : null}
+                <View className="flex-row items-center gap-2">
+                  <Pressable
+                    onPress={() => setHoursAhead(Math.max(2, hoursAhead - 1))}
+                    className="h-7 w-7 items-center justify-center rounded-lg bg-slate-100">
+                    <Text className="text-sm font-extrabold text-slate-800">−</Text>
+                  </Pressable>
+                  <Text className="w-9 text-center text-xs font-extrabold text-emerald-700">
+                    {hoursAhead}h
+                  </Text>
+                  <Pressable
+                    onPress={() => setHoursAhead(Math.min(24, hoursAhead + 1))}
+                    className="h-7 w-7 items-center justify-center rounded-lg bg-slate-100">
+                    <Text className="text-sm font-extrabold text-slate-800">+</Text>
+                  </Pressable>
                 </View>
               </View>
-            </Pressable>
-          );
-        })}
-      </ScrollView>
 
-      <View style={styles.footer}>
-        <Pressable
-          accessibilityRole="button"
-          disabled={!selected}
-          onPress={() => {
-            if (!selected) return;
-            router.push({
-              pathname: '/(home)/book-ride',
-              params: { ride: selected.id, destination: place, bookingType, hoursAhead: String(hoursAhead) },
-            });
-          }}
-          style={({ pressed }) => [styles.continueButton, pressed && styles.pressed]}>
-          <Text style={styles.continueButtonText}>Continue</Text>
-          <Text style={styles.continueArrow}>→</Text>
-        </Pressable>
-        <Text style={styles.footerNote}>No charge until your ride is confirmed</Text>
+              <View className="mt-2.5 flex-row flex-wrap gap-2">
+                {PRESET_HOURS.map((hours) => (
+                  <Pressable
+                    key={hours}
+                    onPress={() => setHoursAhead(hours)}
+                    className={`rounded-xl px-3 py-1.5 ${
+                      hoursAhead === hours ? 'bg-emerald-700' : 'bg-slate-100'
+                    }`}>
+                    <Text
+                      className={`text-xs font-bold ${
+                        hoursAhead === hours ? 'text-white' : 'text-slate-700'
+                      }`}>
+                      {hours}h
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+
+              <View className="mt-3 flex-row items-center justify-between border-t border-slate-100 pt-2.5">
+                <Text className="text-xs font-bold text-slate-700">Seats needed</Text>
+                <View className="flex-row items-center gap-2">
+                  {[1, 2, 3, 4].map((count) => (
+                    <Pressable
+                      key={count}
+                      onPress={() => setSeatsRequested(count)}
+                      className={`h-7 w-7 items-center justify-center rounded-lg ${
+                        seatsRequested === count ? 'bg-blue-600' : 'bg-slate-100'
+                      }`}>
+                      <Text
+                        className={`text-xs font-extrabold ${
+                          seatsRequested === count ? 'text-white' : 'text-slate-700'
+                        }`}>
+                        {count}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </View>
+            </View>
+          ) : null}
+
+          {quoteError ? (
+            <Text className="mt-2 text-xs font-medium text-rose-600">{quoteError}</Text>
+          ) : null}
+
+          {/* Ride Options */}
+          <View className="mt-5 flex-row items-center justify-between">
+            <Text className="text-sm font-extrabold text-slate-900">Available Ride Tiers</Text>
+            {isRefreshingQuote ? <ActivityIndicator size="small" color="#0286FF" /> : null}
+          </View>
+
+          <View className="mt-2 gap-2.5">
+            {routeQuote.estimates.map((option) => {
+              const isSelected = selectedTier === option.tierId;
+              const disabledSeats = seatsRequested > option.capacity;
+              return (
+                <Pressable
+                  key={option.tierId}
+                  disabled={disabledSeats}
+                  onPress={() => setSelectedTier(option.tierId)}
+                  className={`rounded-2xl border p-3.5 ${
+                    isSelected
+                      ? 'border-blue-600 bg-blue-50/70'
+                      : 'border-slate-200 bg-white'
+                  } ${disabledSeats ? 'opacity-45' : ''}`}>
+                  <View className="flex-row items-center justify-between">
+                    <View className="flex-row items-center gap-3">
+                      <View className="h-11 w-11 items-center justify-center rounded-xl bg-slate-100">
+                        <Text className="text-xl">{option.icon}</Text>
+                      </View>
+                      <View>
+                        <Text className="text-sm font-extrabold text-slate-900">{option.name}</Text>
+                        <Text className="text-xs text-slate-500">
+                          {option.eta} away · {option.seats}
+                        </Text>
+                      </View>
+                    </View>
+                    <View className="items-end">
+                      <Text className="text-base font-extrabold text-slate-900">
+                        ₹{option.fareInr}
+                      </Text>
+                      {option.poolEligible ? (
+                        <Text className="text-[10px] font-extrabold text-emerald-700">
+                          SHARED POOL READY
+                        </Text>
+                      ) : null}
+                    </View>
+                  </View>
+
+                  <Text className="mt-2 text-[11px] leading-4 text-slate-600">
+                    {disabledSeats
+                      ? `Exceeds capacity (${option.capacity} seat max)`
+                      : option.poolRuleSummary}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          {/* Driver Match Transparency */}
+          {routeQuote.topDriverMatch ? (
+            <View className="mt-4 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5">
+              <Text className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-800">
+                Top Rural Cluster Driver Match · Score {routeQuote.topDriverMatch.totalScore}
+              </Text>
+              <Text className="mt-1 text-sm font-extrabold text-slate-900">
+                {routeQuote.topDriverMatch.driver.name} ({routeQuote.topDriverMatch.driver.vehicleNumber})
+              </Text>
+              <Text className="mt-0.5 text-xs text-slate-700">
+                {routeQuote.topDriverMatch.explanation}
+              </Text>
+            </View>
+          ) : null}
+        </ScrollView>
+
+        {/* Footer */}
+        <View className="border-t border-slate-200 bg-white px-5 py-3">
+          <Pressable
+            accessibilityRole="button"
+            disabled={!selectedEstimate || seatsRequested > selectedEstimate.capacity}
+            onPress={() => router.push('/(home)/book-ride')}
+            className="items-center justify-center rounded-2xl bg-blue-600 py-3.5">
+            <Text className="text-sm font-extrabold text-white">
+              Continue · ₹{selectedEstimate?.fareInr ?? 0} ({selectedEstimate?.name ?? 'Ride'})
+            </Text>
+          </Pressable>
+        </View>
       </View>
     </SafeAreaView>
   );
 }
-
-const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: '#F7F9FC',
-  },
-  header: {
-    minHeight: 65,
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 20,
-  },
-  backButton: {
-    width: 38,
-    height: 38,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: 14,
-    backgroundColor: '#FFFFFF',
-  },
-  backArrow: {
-    marginTop: -4,
-    color: '#263C52',
-    fontSize: 30,
-    lineHeight: 34,
-  },
-  headerCopy: {
-    flex: 1,
-    alignItems: 'center',
-  },
-  headerTitle: {
-    color: '#172B40',
-    fontSize: 16,
-    fontWeight: '800',
-  },
-  headerSubtitle: {
-    marginTop: 3,
-    color: '#8995A4',
-    fontSize: 11,
-  },
-  headerSpacer: {
-    width: 38,
-  },
-  destinationCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginHorizontal: 20,
-    marginTop: 13,
-    padding: 16,
-    borderRadius: 20,
-    backgroundColor: '#FFFFFF',
-  },
-  routeIcon: {
-    width: 22,
-    height: 39,
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginRight: 13,
-  },
-  originDot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-    borderWidth: 3,
-    borderColor: '#0286FF',
-  },
-  routeDashes: {
-    height: 13,
-    borderLeftWidth: 1,
-    borderStyle: 'dashed',
-    borderColor: '#AAB8C8',
-  },
-  destSquare: {
-    width: 9,
-    height: 9,
-    borderRadius: 2,
-    backgroundColor: '#FF9C5C',
-  },
-  destinationCopy: {
-    flex: 1,
-  },
-  destinationLabel: {
-    color: '#A0ACBA',
-    fontSize: 9,
-    fontWeight: '800',
-    letterSpacing: 1.1,
-  },
-  destinationName: {
-    marginTop: 3,
-    color: '#26394E',
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  destinationAddress: {
-    marginTop: 3,
-    color: '#8A96A5',
-    fontSize: 10,
-  },
-  destinationEdit: {
-    padding: 7,
-  },
-  destinationEditText: {
-    color: '#0286FF',
-    fontSize: 9,
-    fontWeight: '800',
-    letterSpacing: 0.7,
-  },
-  listContent: {
-    width: '100%',
-    maxWidth: 560,
-    alignSelf: 'center',
-    paddingHorizontal: 20,
-    paddingTop: 26,
-    paddingBottom: 14,
-  },
-  sectionHeading: {
-    color: '#172B40',
-    fontSize: 20,
-    fontWeight: '800',
-    letterSpacing: -0.5,
-  },
-  sectionDescription: {
-    marginTop: 5,
-    marginBottom: 17,
-    color: '#8794A4',
-    fontSize: 12,
-  },
-  rideCard: {
-    minHeight: 105,
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: 11,
-    paddingHorizontal: 14,
-    paddingVertical: 14,
-    borderWidth: 1,
-    borderColor: '#EDF1F5',
-    borderRadius: 20,
-    backgroundColor: '#FFFFFF',
-  },
-  selectedRideCard: {
-    borderWidth: 1.5,
-    borderColor: '#0286FF',
-    backgroundColor: '#F9FCFF',
-  },
-  rideMark: {
-    width: 47,
-    height: 47,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: 16,
-    backgroundColor: '#F0F4F8',
-  },
-  selectedRideMark: {
-    backgroundColor: '#E6F3FF',
-  },
-  rideMarkText: {
-    color: '#6E7F91',
-    fontSize: 19,
-    fontWeight: '800',
-  },
-  selectedRideMarkText: {
-    color: '#0286FF',
-  },
-  rideCopy: {
-    flex: 1,
-    marginLeft: 12,
-  },
-  rideNameRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-  },
-  rideName: {
-    color: '#21364B',
-    fontSize: 14,
-    fontWeight: '800',
-  },
-  popularPill: {
-    paddingHorizontal: 6,
-    paddingVertical: 3,
-    borderRadius: 6,
-    backgroundColor: '#E8F4FF',
-  },
-  popularText: {
-    color: '#0286FF',
-    fontSize: 7,
-    fontWeight: '800',
-    letterSpacing: 0.4,
-  },
-  rideSubtitle: {
-    marginTop: 4,
-    color: '#8A96A5',
-    fontSize: 10,
-  },
-  rideMeta: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    marginTop: 9,
-  },
-  rideMetaText: {
-    color: '#738194',
-    fontSize: 9,
-    fontWeight: '600',
-  },
-  metaDot: {
-    width: 3,
-    height: 3,
-    borderRadius: 2,
-    backgroundColor: '#A5B0BD',
-  },
-  priceColumn: {
-    alignItems: 'flex-end',
-    justifyContent: 'space-between',
-    minHeight: 54,
-  },
-  ridePrice: {
-    color: '#21364B',
-    fontSize: 13,
-    fontWeight: '800',
-  },
-  radio: {
-    width: 17,
-    height: 17,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1.5,
-    borderColor: '#CDD6E0',
-    borderRadius: 9,
-  },
-  radioSelected: {
-    borderColor: '#0286FF',
-  },
-  radioDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: '#0286FF',
-  },
-  footer: {
-    paddingHorizontal: 20,
-    paddingTop: 12,
-    paddingBottom: 12,
-    backgroundColor: '#F7F9FC',
-  },
-  continueButton: {
-    minHeight: 55,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 9,
-    borderRadius: 17,
-    backgroundColor: '#0286FF',
-  },
-  continueButtonText: {
-    color: '#FFFFFF',
-    fontSize: 15,
-    fontWeight: '800',
-  },
-  continueArrow: {
-    color: '#FFFFFF',
-    fontSize: 19,
-  },
-  footerNote: {
-    marginTop: 9,
-    color: '#98A4B2',
-    fontSize: 10,
-    textAlign: 'center',
-  },
-  pressed: {
-    opacity: 0.82,
-  },
-  bookingChoices: { flexDirection: 'row', gap: 8, marginBottom: 12 },
-  bookingChoice: { flex: 1, padding: 12, borderRadius: 14, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E8EDF2' },
-  bookingChoiceActive: { borderColor: '#28764A', backgroundColor: '#F0F8F1' },
-  bookingChoiceTitle: { color: '#596A5E', fontWeight: '800', fontSize: 12 },
-  bookingChoiceTitleActive: { color: '#28764A' },
-  bookingChoiceDetail: { color: '#87938A', fontSize: 9, marginTop: 5 },
-  timeCard: { backgroundColor: '#FFFFFF', padding: 13, borderRadius: 15, marginBottom: 14 },
-  hoursRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 5 },
-  hourPill: { paddingHorizontal: 11, paddingVertical: 8, borderRadius: 10, backgroundColor: '#F2F5F2' },
-  hourPillActive: { backgroundColor: '#28764A' },
-  hourText: { color: '#66736A', fontSize: 11, fontWeight: '700' },
-  hourTextActive: { color: '#FFFFFF' },
-  poolNote: { marginTop: 10, color: '#718075', fontSize: 10, lineHeight: 15 },
-});

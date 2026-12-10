@@ -1,356 +1,426 @@
 import { useAuth, useClerk, useUser } from '@clerk/expo';
-import { Redirect, router } from 'expo-router';
-import { useState } from 'react';
+import { Redirect, router, useFocusEffect } from 'expo-router';
+import { useCallback, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
   Pressable,
   ScrollView,
-  StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-type ProfilePanel = 'payments' | 'help' | null;
+import { useClerkToken } from '@/hooks/use-clerk-token';
+import type { UserRole } from '@/server/db';
+import { RideNestApi } from '@/services/api';
+import { DeviceLocation } from '@/services/location';
+import { useRideStore } from '@/store/ride-store';
+import {
+  loadDemoSession,
+  saveDemoSession,
+  savePendingDriverDraft,
+  savePortalRolePreference,
+} from '@/utils/portal-storage';
 
 export default function ProfileScreen() {
   const { isLoaded, isSignedIn } = useAuth();
   const { user } = useUser();
   const { signOut } = useClerk();
-  const [activePanel, setActivePanel] = useState<ProfilePanel>(null);
-  const [isSigningOut, setIsSigningOut] = useState(false);
-  const [signOutError, setSignOutError] = useState<string | null>(null);
+  const getToken = useClerkToken();
 
-  if (!isLoaded) {
+  const {
+    userRole,
+    demoSession,
+    setUserRole,
+    setDemoSession,
+    setLiveLocation,
+    setIntendedPortalRole,
+    setPendingDriverRegistration,
+  } = useRideStore();
+  const activeDemo = demoSession ?? loadDemoSession();
+  const isAuthenticated = Boolean(isSignedIn || activeDemo);
+
+  const [fullName, setFullName] = useState(user?.fullName || user?.firstName || '');
+  const [phone, setPhone] = useState('');
+  const [locationLabel, setLocationLabel] = useState('');
+  const [address, setAddress] = useState('');
+  const [locationLat, setLocationLat] = useState<number | null>(null);
+  const [locationLng, setLocationLng] = useState<number | null>(null);
+
+  const [isLoadingProfile, setIsLoadingProfile] = useState(true);
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
+  const [isDetectingGps, setIsDetectingGps] = useState(false);
+  const [isUpdatingRole, setIsUpdatingRole] = useState(false);
+  const [isSigningOut, setIsSigningOut] = useState(false);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const loadProfile = useCallback(async () => {
+    setIsLoadingProfile(true);
+    setErrorMessage(null);
+    try {
+      const token = await getToken();
+      if (!token) return;
+      const res = await RideNestApi.getMe(token);
+      setUserRole(res.user.role);
+      setFullName(res.user.fullName || user?.fullName || user?.firstName || '');
+      setPhone(res.user.phone || '');
+      setLocationLabel(res.user.locationLabel || '');
+      setAddress(res.user.address || '');
+      setLocationLat(res.user.locationLat ?? null);
+      setLocationLng(res.user.locationLng ?? null);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Could not load profile.');
+    } finally {
+      setIsLoadingProfile(false);
+    }
+  }, [getToken, setUserRole, user]);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (isAuthenticated) {
+        void loadProfile();
+      }
+    }, [isAuthenticated, loadProfile])
+  );
+
+  if (!isLoaded && !activeDemo) {
     return (
-      <View style={styles.loading}>
+      <View className="flex-1 items-center justify-center bg-slate-50">
         <ActivityIndicator size="large" color="#0286FF" />
       </View>
     );
   }
 
-  if (!isSignedIn) {
+  if (!isAuthenticated) {
     return <Redirect href="/(auth)/sign-in" />;
   }
 
-  const displayName = user?.fullName || user?.firstName || 'Pallavi';
-  const email = user?.primaryEmailAddress?.emailAddress || 'No email added';
-  const phone = user?.primaryPhoneNumber?.phoneNumber || 'No phone number added';
+  const displayName =
+    fullName.trim() || user?.fullName || user?.firstName || activeDemo?.fullName || 'RideNest User';
+  const email = user?.primaryEmailAddress?.emailAddress || activeDemo?.email || 'Mobile OTP Account';
+
+  const handleUseGpsLocation = async () => {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setIsDetectingGps(true);
+    try {
+      const perm = await DeviceLocation.requestForegroundPermissionsAsync();
+      if (!perm.granted) {
+        setErrorMessage('Location permission denied. Type your location manually below.');
+        return;
+      }
+      const pos = await DeviceLocation.getCurrentPositionAsync({
+        accuracy: DeviceLocation.Accuracy.Balanced,
+      });
+      const { latitude, longitude } = pos.coords;
+      setLocationLat(latitude);
+      setLocationLng(longitude);
+      setLiveLocation({ lat: latitude, lng: longitude });
+
+      const token = await getToken();
+      if (token) {
+        const geo = await RideNestApi.reverseGeocode(token, latitude, longitude);
+        setLocationLabel(geo.label);
+      } else {
+        setLocationLabel(`${latitude.toFixed(4)}, ${longitude.toFixed(4)}`);
+      }
+    } catch {
+      setErrorMessage('Could not read GPS location. You can enter your location manually.');
+    } finally {
+      setIsDetectingGps(false);
+    }
+  };
+
+  const handleSaveProfile = async () => {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    if (!fullName.trim()) {
+      setErrorMessage('Please enter your name.');
+      return;
+    }
+
+    setIsSavingProfile(true);
+    try {
+      const token = await getToken();
+      const res = await RideNestApi.updateProfile(token, {
+        fullName: fullName.trim(),
+        phone: phone.trim(),
+        locationLabel: locationLabel.trim(),
+        address: address.trim(),
+        locationLat,
+        locationLng,
+      });
+
+      setFullName(res.user.fullName);
+      setPhone(res.user.phone);
+      setLocationLabel(res.user.locationLabel);
+      setAddress(res.user.address);
+
+      if (locationLat !== null && locationLng !== null) {
+        setLiveLocation({ lat: locationLat, lng: locationLng });
+      }
+
+      if (user) {
+        const parts = fullName.trim().split(/\s+/);
+        const firstName = parts[0] || '';
+        const lastName = parts.slice(1).join(' ');
+        await user.update({ firstName, lastName }).catch(() => undefined);
+      }
+
+      setStatusMessage('Profile details saved.');
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Could not save profile.');
+    } finally {
+      setIsSavingProfile(false);
+    }
+  };
+
+  const handleRoleChange = async (role: UserRole) => {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setIsUpdatingRole(true);
+    try {
+      const token = await getToken();
+      const res = await RideNestApi.setRole(token, role);
+      setUserRole(res.user.role);
+      if (role === 'rider' || role === 'driver') {
+        setIntendedPortalRole(role);
+        savePortalRolePreference(role);
+      }
+      setStatusMessage(`Switched portal mode to ${role.toUpperCase()}.`);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Could not update role.');
+    } finally {
+      setIsUpdatingRole(false);
+    }
+  };
 
   const handleSignOut = async () => {
-    setSignOutError(null);
     setIsSigningOut(true);
+    setErrorMessage(null);
     try {
-      await signOut();
-      router.replace('/sign-in');
-    } catch (error) {
-      setSignOutError(error instanceof Error ? error.message : 'Please try again.');
+      setIntendedPortalRole(null);
+      setPendingDriverRegistration(null);
+      setDemoSession(null);
+      savePendingDriverDraft(null);
+      saveDemoSession(null);
+      if (isSignedIn) {
+        await signOut();
+      }
+      router.replace('/(auth)/sign-in');
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Could not sign out.');
     } finally {
       setIsSigningOut(false);
     }
   };
 
-  const togglePanel = (panel: Exclude<ProfilePanel, null>) => {
-    setActivePanel((current) => (current === panel ? null : panel));
-  };
+  const backTarget = userRole === 'driver' ? '/(home)/driver' : '/(home)/home';
 
   return (
-    <SafeAreaView style={styles.safeArea}>
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        <View style={styles.header}>
+    <SafeAreaView className="flex-1 bg-slate-50">
+      <ScrollView
+        contentContainerClassName="mx-auto w-full max-w-xl px-5 pb-10 pt-3"
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}>
+        <View className="flex-row items-center justify-between">
           <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Back"
-            onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))}
-            style={styles.backButton}>
-            <Text style={styles.backArrow}>‹</Text>
+            onPress={() => (router.canGoBack() ? router.back() : router.replace(backTarget))}
+            className="h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white">
+            <Text className="text-2xl font-bold text-slate-700">‹</Text>
           </Pressable>
-          <Text style={styles.headerTitle}>Profile</Text>
-          <View style={styles.headerSpacer} />
+          <Text className="text-base font-extrabold text-slate-900">Profile & Settings</Text>
+          <View className="w-10" />
         </View>
 
-        <View style={styles.identityCard}>
-          <View style={styles.avatar}>
+        <View className="mt-4 items-center rounded-3xl border border-slate-200 bg-white p-5">
+          <View className="h-16 w-16 items-center justify-center overflow-hidden rounded-full bg-blue-50">
             {user?.imageUrl ? (
-              <Image source={{ uri: user.imageUrl }} style={styles.avatarImage} />
+              <Image source={{ uri: user.imageUrl }} className="h-full w-full" />
             ) : (
-              <Text style={styles.avatarInitial}>{displayName.slice(0, 1).toUpperCase()}</Text>
+              <Text className="text-2xl font-extrabold text-blue-600">
+                {displayName.slice(0, 1).toUpperCase()}
+              </Text>
             )}
           </View>
-          <Text style={styles.name}>{displayName}</Text>
-          <Text style={styles.email}>{email}</Text>
-          <View style={styles.phonePill}>
-            <Text style={styles.phoneText}>{phone}</Text>
+          <Text className="mt-2.5 text-lg font-extrabold text-slate-900">{displayName}</Text>
+          <Text className="mt-0.5 text-xs text-slate-500">{email}</Text>
+        </View>
+
+        {statusMessage ? (
+          <View className="mt-3 rounded-2xl border border-emerald-200 bg-emerald-50 p-3">
+            <Text className="text-xs font-semibold text-emerald-800">{statusMessage}</Text>
+          </View>
+        ) : null}
+
+        {errorMessage ? (
+          <View className="mt-3 rounded-2xl border border-rose-200 bg-rose-50 p-3">
+            <Text className="text-xs font-semibold text-rose-700">{errorMessage}</Text>
+          </View>
+        ) : null}
+
+        {/* Editable Profile Form */}
+        <View className="mt-4 rounded-3xl border border-slate-200 bg-white p-4">
+          <Text className="text-xs font-extrabold uppercase tracking-wider text-slate-400">
+            Edit Personal Details
+          </Text>
+
+          {isLoadingProfile ? (
+            <View className="py-6">
+              <ActivityIndicator color="#0286FF" />
+            </View>
+          ) : (
+            <View className="mt-3 gap-3">
+              <View>
+                <Text className="mb-1 text-[11px] font-bold text-slate-600">Full Name</Text>
+                <TextInput
+                  value={fullName}
+                  onChangeText={setFullName}
+                  placeholder="Enter your full name"
+                  placeholderTextColor="#94A3B8"
+                  className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm font-semibold text-slate-900"
+                />
+              </View>
+
+              <View>
+                <Text className="mb-1 text-[11px] font-bold text-slate-600">Phone Number</Text>
+                <TextInput
+                  value={phone}
+                  onChangeText={setPhone}
+                  placeholder="Enter 10-digit mobile number"
+                  placeholderTextColor="#94A3B8"
+                  keyboardType="phone-pad"
+                  className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm font-semibold text-slate-900"
+                />
+              </View>
+
+              <View>
+                <View className="mb-1 flex-row items-center justify-between">
+                  <Text className="text-[11px] font-bold text-slate-600">Location (City / Town)</Text>
+                  <Pressable onPress={() => void handleUseGpsLocation()} disabled={isDetectingGps}>
+                    <Text className="text-[11px] font-bold text-blue-600">
+                      {isDetectingGps ? 'Detecting…' : 'Use GPS'}
+                    </Text>
+                  </Pressable>
+                </View>
+                <TextInput
+                  value={locationLabel}
+                  onChangeText={setLocationLabel}
+                  placeholder="Village, town, or area name"
+                  placeholderTextColor="#94A3B8"
+                  className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm font-semibold text-slate-900"
+                />
+              </View>
+
+              <View>
+                <Text className="mb-1 text-[11px] font-bold text-slate-600">Address</Text>
+                <TextInput
+                  value={address}
+                  onChangeText={setAddress}
+                  placeholder="House / Street / Landmark / Pincode"
+                  placeholderTextColor="#94A3B8"
+                  multiline
+                  numberOfLines={2}
+                  className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm font-semibold text-slate-900"
+                />
+              </View>
+
+              <Pressable
+                disabled={isSavingProfile}
+                onPress={() => void handleSaveProfile()}
+                className="mt-1 items-center rounded-2xl bg-blue-600 py-3">
+                {isSavingProfile ? (
+                  <ActivityIndicator color="#FFFFFF" size="small" />
+                ) : (
+                  <Text className="text-sm font-extrabold text-white">Save Profile</Text>
+                )}
+              </Pressable>
+            </View>
+          )}
+        </View>
+
+        {/* Role Selector */}
+        <View className="mt-4 rounded-3xl border border-slate-200 bg-white p-4">
+          <Text className="text-xs font-extrabold uppercase tracking-wider text-slate-400">
+            Account Portal Mode
+          </Text>
+          <View className="mt-2.5 flex-row gap-2">
+            {(['rider', 'driver'] as const).map((role) => (
+              <Pressable
+                key={role}
+                disabled={isUpdatingRole}
+                onPress={() => void handleRoleChange(role)}
+                className={`flex-1 items-center rounded-xl border py-2.5 ${
+                  userRole === role
+                    ? role === 'driver'
+                      ? 'border-emerald-600 bg-emerald-50'
+                      : 'border-blue-600 bg-blue-50'
+                    : 'border-slate-200 bg-slate-50'
+                }`}>
+                <Text
+                  className={`text-xs font-extrabold uppercase ${
+                    userRole === role
+                      ? role === 'driver'
+                        ? 'text-emerald-700'
+                        : 'text-blue-700'
+                      : 'text-slate-600'
+                  }`}>
+                  {role}
+                </Text>
+              </Pressable>
+            ))}
           </View>
         </View>
 
-        <Text style={styles.sectionLabel}>YOUR ACCOUNT</Text>
-        <View style={styles.menuCard}>
-          <MenuRow
-            icon="R"
-            title="My Rides"
-            detail="Your ride history"
-            onPress={() => router.push('/my-rides')}
-          />
-          <View style={styles.divider} />
-          <MenuRow
-            icon="P"
-            title="Payment Methods"
-            detail="Cards and cash"
-            onPress={() => togglePanel('payments')}
-            expanded={activePanel === 'payments'}
-          />
-          {activePanel === 'payments' ? (
-            <Text style={styles.panelText}>Card and cash are available at checkout.</Text>
-          ) : null}
-          <View style={styles.divider} />
-          <MenuRow
-            icon="?"
-            title="Help"
-            detail="Support and ride help"
-            onPress={() => togglePanel('help')}
-            expanded={activePanel === 'help'}
-          />
-          {activePanel === 'help' ? (
-            <Text style={styles.panelText}>For help with a ride, check the trip details after booking.</Text>
-          ) : null}
+        {/* Strictly Role-Separated Navigation */}
+        <View className="mt-4 gap-2.5">
+          {userRole === 'driver' ? (
+            <>
+              <Pressable
+                onPress={() => router.replace('/(home)/driver')}
+                className="flex-row items-center justify-between rounded-2xl border border-emerald-200 bg-white p-4">
+                <Text className="text-sm font-bold text-emerald-800">Open Driver Dashboard</Text>
+                <Text className="text-lg text-emerald-400">›</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => router.push('/(home)/rural-demo')}
+                className="flex-row items-center justify-between rounded-2xl border border-slate-200 bg-white p-4">
+                <Text className="text-sm font-bold text-slate-800">
+                  Nearest vs Cluster Evaluation Demo
+                </Text>
+                <Text className="text-lg text-slate-400">›</Text>
+              </Pressable>
+            </>
+          ) : (
+            <>
+              <Pressable
+                onPress={() => router.replace('/(home)/home')}
+                className="flex-row items-center justify-between rounded-2xl border border-blue-200 bg-white p-4">
+                <Text className="text-sm font-bold text-blue-800">Open Rider Dashboard</Text>
+                <Text className="text-lg text-blue-400">›</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => router.push('/my-rides')}
+                className="flex-row items-center justify-between rounded-2xl border border-slate-200 bg-white p-4">
+                <Text className="text-sm font-bold text-slate-800">My Ride History</Text>
+                <Text className="text-lg text-slate-400">›</Text>
+              </Pressable>
+            </>
+          )}
         </View>
 
-        {signOutError ? <Text style={styles.errorText}>{signOutError}</Text> : null}
         <Pressable
-          accessibilityRole="button"
           disabled={isSigningOut}
-          onPress={handleSignOut}
-          style={({ pressed }) => [styles.signOutButton, pressed && styles.pressed]}>
-          <Text style={styles.signOutText}>{isSigningOut ? 'Signing out…' : 'Sign out'}</Text>
+          onPress={() => void handleSignOut()}
+          className="mt-6 items-center justify-center rounded-2xl border border-rose-200 bg-white py-3.5">
+          <Text className="text-sm font-extrabold text-rose-600">
+            {isSigningOut ? 'Signing out…' : 'Sign out'}
+          </Text>
         </Pressable>
-        <Text style={styles.version}>RIDENEST · YOUR NEXT RIDE, MADE EASY</Text>
       </ScrollView>
     </SafeAreaView>
   );
 }
-
-function MenuRow({
-  icon,
-  title,
-  detail,
-  onPress,
-  expanded = false,
-}: {
-  icon: string;
-  title: string;
-  detail: string;
-  onPress: () => void;
-  expanded?: boolean;
-}) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityState={{ expanded }}
-      onPress={onPress}
-      style={({ pressed }) => [styles.menuRow, pressed && styles.rowPressed]}>
-      <View style={styles.menuIcon}>
-        <Text style={styles.menuIconText}>{icon}</Text>
-      </View>
-      <View style={styles.menuCopy}>
-        <Text style={styles.menuTitle}>{title}</Text>
-        <Text style={styles.menuDetail}>{detail}</Text>
-      </View>
-      <Text style={styles.menuArrow}>{expanded ? '⌄' : '›'}</Text>
-    </Pressable>
-  );
-}
-
-const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: '#F7F9FC',
-  },
-  loading: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#F7F9FC',
-  },
-  content: {
-    width: '100%',
-    maxWidth: 560,
-    alignSelf: 'center',
-    paddingHorizontal: 22,
-    paddingBottom: 28,
-  },
-  header: {
-    minHeight: 57,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  backButton: {
-    width: 38,
-    height: 38,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: 14,
-    backgroundColor: '#FFFFFF',
-  },
-  backArrow: {
-    marginTop: -4,
-    color: '#263C52',
-    fontSize: 30,
-    lineHeight: 34,
-  },
-  headerTitle: {
-    color: '#172B40',
-    fontSize: 16,
-    fontWeight: '800',
-  },
-  headerSpacer: {
-    width: 38,
-  },
-  identityCard: {
-    alignItems: 'center',
-    marginTop: 16,
-    paddingVertical: 24,
-    paddingHorizontal: 18,
-    borderRadius: 23,
-    backgroundColor: '#FFFFFF',
-  },
-  avatar: {
-    width: 88,
-    height: 88,
-    alignItems: 'center',
-    justifyContent: 'center',
-    overflow: 'hidden',
-    borderRadius: 44,
-    backgroundColor: '#E6F3FF',
-  },
-  avatarImage: {
-    width: '100%',
-    height: '100%',
-  },
-  avatarInitial: {
-    color: '#0286FF',
-    fontSize: 33,
-    fontWeight: '800',
-  },
-  name: {
-    marginTop: 14,
-    color: '#172B40',
-    fontSize: 20,
-    fontWeight: '800',
-  },
-  email: {
-    marginTop: 5,
-    color: '#8190A1',
-    fontSize: 12,
-  },
-  phonePill: {
-    marginTop: 10,
-    paddingHorizontal: 11,
-    paddingVertical: 6,
-    borderRadius: 12,
-    backgroundColor: '#F2F6FA',
-  },
-  phoneText: {
-    color: '#738194',
-    fontSize: 10,
-    fontWeight: '600',
-  },
-  sectionLabel: {
-    marginTop: 25,
-    marginBottom: 9,
-    color: '#99A5B3',
-    fontSize: 9,
-    fontWeight: '800',
-    letterSpacing: 1.3,
-  },
-  menuCard: {
-    paddingHorizontal: 13,
-    borderRadius: 20,
-    backgroundColor: '#FFFFFF',
-  },
-  menuRow: {
-    minHeight: 68,
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  menuIcon: {
-    width: 38,
-    height: 38,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: 13,
-    backgroundColor: '#EEF6FF',
-  },
-  menuIconText: {
-    color: '#0286FF',
-    fontSize: 14,
-    fontWeight: '800',
-  },
-  menuCopy: {
-    flex: 1,
-    marginLeft: 11,
-  },
-  menuTitle: {
-    color: '#26394D',
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  menuDetail: {
-    marginTop: 3,
-    color: '#97A3B1',
-    fontSize: 10,
-  },
-  menuArrow: {
-    paddingHorizontal: 5,
-    color: '#A0ACBA',
-    fontSize: 23,
-  },
-  divider: {
-    height: StyleSheet.hairlineWidth,
-    marginLeft: 49,
-    backgroundColor: '#EDF1F5',
-  },
-  panelText: {
-    paddingHorizontal: 49,
-    paddingBottom: 13,
-    color: '#718094',
-    fontSize: 11,
-    lineHeight: 17,
-  },
-  errorText: {
-    marginTop: 13,
-    color: '#C43C3C',
-    fontSize: 12,
-  },
-  signOutButton: {
-    minHeight: 52,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: 23,
-    borderWidth: 1,
-    borderColor: '#F0D8D8',
-    borderRadius: 16,
-    backgroundColor: '#FFFFFF',
-  },
-  signOutText: {
-    color: '#D74B4B',
-    fontSize: 13,
-    fontWeight: '800',
-  },
-  version: {
-    marginTop: 22,
-    color: '#ABB5C1',
-    fontSize: 8,
-    fontWeight: '700',
-    letterSpacing: 1.2,
-    textAlign: 'center',
-  },
-  pressed: {
-    opacity: 0.8,
-  },
-  rowPressed: {
-    opacity: 0.72,
-  },
-});

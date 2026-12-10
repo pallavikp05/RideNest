@@ -1,126 +1,93 @@
-import { useAuth, useUser } from '@clerk/expo';
-import { Redirect, router } from 'expo-router';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useAuth } from '@clerk/expo';
+import { Redirect, router, useFocusEffect } from 'expo-router';
+import { useCallback, useState } from 'react';
+import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { SavedRideRow } from '@/components/saved-ride-row';
-import { useSavedRides } from '@/hooks/use-saved-rides';
+import { useClerkToken } from '@/hooks/use-clerk-token';
+import { RideNestApi } from '@/services/api';
+import { useRideStore } from '@/store/ride-store';
+import { loadDemoSession } from '@/utils/portal-storage';
 
 export default function MyRidesScreen() {
   const { isLoaded, isSignedIn } = useAuth();
-  const { user } = useUser();
-  const { rides, isLoading, error } = useSavedRides(user?.id);
+  const getToken = useClerkToken();
 
-  if (!isLoaded) {
+  const { demoSession, rideHistory, setRideHistory } = useRideStore();
+  const activeDemo = demoSession ?? loadDemoSession();
+  const isAuthenticated = Boolean(isSignedIn || activeDemo);
+  const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [persistenceMode, setPersistenceMode] = useState<string>('');
+
+  const loadHistory = useCallback(async () => {
+    setIsLoading(true);
+    setError(null);
+    try {
+      const token = await getToken();
+      const res = await RideNestApi.getBookings(token);
+      setRideHistory(res.rides);
+      setPersistenceMode(res.persistenceMode);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load rides.');
+    } finally {
+      setIsLoading(false);
+    }
+  }, [getToken, setRideHistory]);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (isAuthenticated) void loadHistory();
+    }, [isAuthenticated, loadHistory])
+  );
+
+  if (!isLoaded && !activeDemo) {
     return (
-      <View style={styles.loading}>
+      <View className="flex-1 items-center justify-center bg-slate-50">
         <ActivityIndicator size="large" color="#0286FF" />
       </View>
     );
   }
 
-  if (!isSignedIn) {
+  if (!isAuthenticated) {
     return <Redirect href="/(auth)/sign-in" />;
   }
 
   return (
-    <SafeAreaView style={styles.safeArea}>
-      <View style={styles.header}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Back"
-          onPress={() => (router.canGoBack() ? router.back() : router.replace('/profile'))}
-          style={styles.backButton}>
-          <Text style={styles.backArrow}>‹</Text>
-        </Pressable>
-        <Text style={styles.headerTitle}>My Rides</Text>
-        <View style={styles.headerSpacer} />
-      </View>
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        <Text style={styles.intro}>All your RideNest trips, in one place.</Text>
-        <View style={styles.rideList}>
-          {isLoading ? (
-            <Text style={styles.message}>Loading your rides…</Text>
-          ) : error ? (
-            <Text style={styles.error}>{error}</Text>
-          ) : rides.length === 0 ? (
-            <Text style={styles.message}>No rides yet</Text>
-          ) : (
-            rides.map((ride) => <SavedRideRow key={ride.id} ride={ride} />)
-          )}
+    <SafeAreaView className="flex-1 bg-slate-50">
+      <View className="mx-auto w-full max-w-xl flex-1">
+        <View className="flex-row items-center justify-between px-5 py-3">
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => (router.canGoBack() ? router.back() : router.replace('/(home)/home'))}
+            className="h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white">
+            <Text className="text-2xl font-bold text-slate-700">‹</Text>
+          </Pressable>
+          <Text className="text-base font-extrabold text-slate-900">Ride History</Text>
+          <View className="w-10" />
         </View>
-      </ScrollView>
+
+        <ScrollView contentContainerClassName="px-5 pb-8" showsVerticalScrollIndicator={false}>
+          <Text className="mb-3 text-xs text-slate-500">
+            Persisted trips ({persistenceMode === 'neon_postgres' ? 'Neon PostgreSQL' : 'Dev Fallback Store'})
+          </Text>
+
+          <View className="rounded-3xl border border-slate-200 bg-white px-4 py-1">
+            {isLoading ? (
+              <Text className="py-6 text-center text-xs text-slate-500">Loading your rides…</Text>
+            ) : error ? (
+              <Text className="py-6 text-center text-xs text-rose-600">{error}</Text>
+            ) : rideHistory.length === 0 ? (
+              <Text className="py-6 text-center text-xs text-slate-500">
+                No rides yet. Book your first ride from Home.
+              </Text>
+            ) : (
+              rideHistory.map((ride) => <SavedRideRow key={ride.id} ride={ride} />)
+            )}
+          </View>
+        </ScrollView>
+      </View>
     </SafeAreaView>
   );
 }
-
-const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: '#F7F9FC',
-  },
-  loading: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#F7F9FC',
-  },
-  header: {
-    minHeight: 58,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 21,
-  },
-  backButton: {
-    width: 38,
-    height: 38,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: 14,
-    backgroundColor: '#FFFFFF',
-  },
-  backArrow: {
-    marginTop: -4,
-    color: '#263C52',
-    fontSize: 30,
-    lineHeight: 34,
-  },
-  headerTitle: {
-    color: '#172B40',
-    fontSize: 16,
-    fontWeight: '800',
-  },
-  headerSpacer: {
-    width: 38,
-  },
-  content: {
-    width: '100%',
-    maxWidth: 560,
-    alignSelf: 'center',
-    paddingHorizontal: 21,
-    paddingTop: 14,
-  },
-  intro: {
-    marginBottom: 16,
-    color: '#7F8D9D',
-    fontSize: 13,
-  },
-  rideList: {
-    paddingHorizontal: 14,
-    borderRadius: 20,
-    backgroundColor: '#FFFFFF',
-  },
-  message: {
-    paddingVertical: 24,
-    color: '#8996A5',
-    fontSize: 13,
-    textAlign: 'center',
-  },
-  error: {
-    paddingVertical: 20,
-    color: '#C43C3C',
-    fontSize: 12,
-    textAlign: 'center',
-  },
-});

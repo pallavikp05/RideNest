@@ -1,562 +1,253 @@
-import { useUser } from '@clerk/expo';
-import { Redirect, router, useLocalSearchParams } from 'expo-router';
-import { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Redirect, router } from 'expo-router';
+import * as WebBrowser from 'expo-web-browser';
+import { useMemo, useState } from 'react';
+import { ActivityIndicator, Platform, Pressable, ScrollView, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { getRideOption, type PaymentMethod } from '@/constants/rides';
-import { saveRide } from '@/storage/ride-storage';
+import { RideMap } from '@/components/ride-map';
+import { useClerkToken } from '@/hooks/use-clerk-token';
+import { RideNestApi } from '@/services/api';
+import { useRideStore } from '@/store/ride-store';
 
 export default function BookRideScreen() {
-  const { user } = useUser();
-  const { ride: rideId, destination, bookingType, hoursAhead } = useLocalSearchParams<{
-    ride?: string;
-    destination?: string;
-    bookingType?: string;
-    hoursAhead?: string;
-  }>();
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
-  const [isBooking, setIsBooking] = useState(false);
-  const [bookingError, setBookingError] = useState<string | null>(null);
-  const ride = getRideOption(typeof rideId === 'string' ? rideId : undefined);
-  const place = typeof destination === 'string' ? destination.trim() : '';
+  const getToken = useClerkToken();
 
-  if (!ride || !place) {
+  const {
+    pickup,
+    destination,
+    liveLocation,
+    nearbyDrivers,
+    routeQuote,
+    selectedTier,
+    seatsRequested,
+    bookingType,
+    hoursAhead,
+    paymentMethod,
+    serviceHealth,
+    setPaymentMethod,
+    setActiveBooking,
+  } = useRideStore();
+
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const driverMarkers = useMemo(
+    () =>
+      nearbyDrivers.map((d) => ({
+        id: d.id,
+        label: d.name,
+        lat: d.currentLat,
+        lng: d.currentLng,
+        vehicleType: d.vehicleType,
+      })),
+    [nearbyDrivers]
+  );
+
+  if (!pickup || !destination || !routeQuote) {
     return <Redirect href="/(home)/home" />;
   }
 
-  const handlePayment = async () => {
-    if (!user?.id) {
-      setBookingError('Your account is not ready. Please try again.');
-      return;
-    }
+  const estimate =
+    routeQuote.estimates.find((e) => e.tierId === selectedTier) ?? routeQuote.estimates[0];
+  const stripeAvailable = Boolean(serviceHealth?.services.stripeConfigured);
+  const effectivePaymentMethod =
+    !stripeAvailable && paymentMethod === 'stripe' ? 'cash' : paymentMethod;
 
-    setBookingError(null);
-    setIsBooking(true);
-    const pickup = new Date();
-    if (bookingType === 'advance') pickup.setHours(pickup.getHours() + Math.max(2, Math.min(24, Number(hoursAhead) || 2)));
-    const bookingDate = pickup.toISOString();
-    const driver = 'Driver assignment pending';
-
+  const handleConfirmAndPay = async () => {
+    setErrorMessage(null);
+    setIsSubmitting(true);
     try {
-      await saveRide(user.id, {
-        id: `${Date.now()}-${ride.id}`,
-        from: 'Current location',
-        to: place,
-        driver,
-        price: ride.price,
-        date: bookingDate,
-        rideName: ride.name,
-        paymentMethod,
+      const token = await getToken();
+      const created = await RideNestApi.createBooking(token, {
+        pickupLabel: pickup.label,
+        pickupLat: pickup.lat,
+        pickupLng: pickup.lng,
+        dropLabel: destination.label,
+        dropLat: destination.lat,
+        dropLng: destination.lng,
+        rideTier: selectedTier,
+        seatsRequested,
+        bookingType,
+        hoursAhead: bookingType === 'advance' ? hoursAhead : undefined,
+        paymentMethod: effectivePaymentMethod,
       });
+
+      setActiveBooking(created.booking);
+
+      if (effectivePaymentMethod === 'stripe') {
+        const returnOrigin =
+          Platform.OS === 'web' && typeof window !== 'undefined'
+            ? window.location.origin
+            : undefined;
+        const checkout = await RideNestApi.createStripeCheckout(
+          token,
+          created.booking.id,
+          returnOrigin
+        );
+
+        if (checkout.checkoutUrl) {
+          if (Platform.OS === 'web' && typeof window !== 'undefined') {
+            window.location.href = checkout.checkoutUrl;
+            return;
+          }
+          await WebBrowser.openBrowserAsync(checkout.checkoutUrl);
+        }
+      }
+
       router.replace({
         pathname: '/(home)/booking-success',
-        params: {
-          ride: ride.id,
-          destination: place,
-          payment: paymentMethod,
-          bookingType: bookingType === 'advance' ? 'advance' : 'instant',
-          hoursAhead: String(Math.max(2, Math.min(24, Number(hoursAhead) || 2))),
-        },
+        params: { bookingId: created.booking.id },
       });
-    } catch (error) {
-      setBookingError(error instanceof Error ? error.message : 'Could not save your ride.');
-      setIsBooking(false);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Could not complete booking.');
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
   return (
-    <SafeAreaView style={styles.safeArea}>
-      <View style={styles.header}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Go back"
-          onPress={() => router.back()}
-          style={styles.backButton}>
-          <Text style={styles.backArrow}>‹</Text>
-        </Pressable>
-        <Text style={styles.headerTitle}>Confirm your ride</Text>
-        <View style={styles.headerSpacer} />
-      </View>
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        <View style={styles.mapCard}>
-          <View style={styles.mapPark} />
-          <View style={styles.mapRoad} />
-          <View style={styles.mapRoute} />
-          <View style={styles.mapStart} />
-          <View style={styles.mapEnd} />
-          <View style={styles.mapDistance}>
-              <Text style={styles.mapDistanceText}>Estimated route · demo</Text>
-          </View>
+    <SafeAreaView className="flex-1 bg-slate-50">
+      <View className="mx-auto w-full max-w-xl flex-1">
+        <View className="flex-row items-center justify-between px-5 py-3">
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => router.back()}
+            className="h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white">
+            <Text className="text-2xl font-bold text-slate-700">‹</Text>
+          </Pressable>
+          <Text className="text-base font-extrabold text-slate-900">Confirm & Pay</Text>
+          <View className="w-10" />
         </View>
 
-        <View style={styles.routeCard}>
-          <View style={styles.routeTrack}>
-            <View style={styles.originDot} />
-            <View style={styles.routeDashes} />
-            <View style={styles.destSquare} />
-          </View>
-          <View style={styles.routeDetails}>
-            <View style={styles.routeRow}>
-              <View style={styles.routeCopy}>
-                <Text style={styles.routeLabel}>PICKUP</Text>
-                <Text style={styles.routePlace}>Current location</Text>
-              </View>
-              <Text style={styles.routeTime}>{bookingType === 'advance' ? `In ${hoursAhead ?? 2}h` : 'Now'}</Text>
-            </View>
-            <View style={styles.routeDivider} />
-            <View style={styles.routeRow}>
-              <View style={styles.routeCopy}>
-                <Text style={styles.routeLabel}>DROP-OFF</Text>
-                <Text style={styles.routePlace} numberOfLines={1}>{place}</Text>
-              </View>
-              <Text style={styles.routeTime}>Google route needed</Text>
-            </View>
-          </View>
-        </View>
-
-        <Text style={styles.sectionTitle}>Your ride</Text>
-        <View style={styles.rideCard}>
-          <View style={styles.rideIcon}>
-            <Text style={styles.rideIconText}>{ride.mark}</Text>
-          </View>
-          <View style={styles.rideDetails}>
-            <Text style={styles.rideName}>{ride.name}</Text>
-            <Text style={styles.rideDescription}>{ride.eta} away · {ride.seats}</Text>
-          </View>
-          <Text style={styles.ridePrice}>{ride.price}</Text>
-        </View>
-
-        <View style={styles.paymentHeader}>
-          <Text style={styles.sectionTitle}>Payment</Text>
-          <Text style={styles.secureLabel}>SECURE</Text>
-        </View>
-        <View style={styles.paymentList}>
-          <PaymentRow selected={false} mark="V" title="Online card payment" detail="Stripe is not configured · no charge will be made" onPress={() => setBookingError('Online payments are unavailable until the Stripe server is configured.')} />
-          <View style={styles.paymentDivider} />
-          <PaymentRow
-            selected={paymentMethod === 'cash'}
-            mark="$"
-            title="Cash"
-            detail="Pay your driver"
-            onPress={() => setPaymentMethod('cash')}
+        <ScrollView contentContainerClassName="px-5 pb-8" showsVerticalScrollIndicator={false}>
+          <RideMap
+            pickupLat={pickup.lat}
+            pickupLng={pickup.lng}
+            pickupLabel={pickup.label}
+            dropLat={destination.lat}
+            dropLng={destination.lng}
+            dropLabel={destination.label}
+            liveLat={liveLocation?.lat}
+            liveLng={liveLocation?.lng}
+            driverMarkers={driverMarkers}
+            routeCoordinates={routeQuote.directions.coordinates}
+            distanceKm={routeQuote.directions.distanceKm}
+            durationMin={routeQuote.directions.durationMin}
+            routeSource={routeQuote.directions.source}
+            clusterName={routeQuote.cluster.name}
           />
+
+          {/* Trip summary */}
+          <View className="mt-4 rounded-3xl border border-slate-200 bg-white p-4">
+            <View className="flex-row items-center justify-between">
+              <Text className="text-xs font-extrabold uppercase tracking-wider text-slate-400">
+                {bookingType === 'advance'
+                  ? `Advance Booking (${hoursAhead}h ahead)`
+                  : 'Instant Ride'}
+              </Text>
+              <Text className="text-xs font-bold text-emerald-700">
+                {routeQuote.cluster.name}
+              </Text>
+            </View>
+            <Text className="mt-2 text-sm font-extrabold text-slate-900">
+              {pickup.label} → {destination.label}
+            </Text>
+            <Text className="mt-1 text-xs text-slate-500">
+              {estimate.icon} {estimate.name} · {seatsRequested} seat(s) ·{' '}
+              {routeQuote.directions.distanceKm.toFixed(1)} km · ~
+              {routeQuote.directions.durationMin} min
+            </Text>
+            {estimate.poolEligible ? (
+              <View className="mt-2.5 rounded-xl bg-emerald-50 p-2.5">
+                <Text className="text-xs font-bold text-emerald-800">
+                  Shared Ride Match Found — Price Unchanged (₹{estimate.fareInr})
+                </Text>
+                <Text className="mt-0.5 text-[11px] text-emerald-700">
+                  {estimate.poolRuleSummary}
+                </Text>
+              </View>
+            ) : null}
+          </View>
+
+          {/* Payment selector */}
+          <Text className="mt-5 text-sm font-extrabold text-slate-900">Payment Method</Text>
+          <View className="mt-2 gap-2.5">
+            <Pressable
+              onPress={() => setPaymentMethod('stripe')}
+              className={`rounded-2xl border p-4 ${
+                paymentMethod === 'stripe'
+                  ? 'border-blue-600 bg-blue-50/70'
+                  : 'border-slate-200 bg-white'
+              }`}>
+              <View className="flex-row items-center justify-between">
+                <Text className="text-sm font-extrabold text-slate-900">
+                  Stripe Online Payment
+                </Text>
+                <Text className="text-xs font-bold text-blue-700">
+                  {stripeAvailable ? 'Ready' : 'Key Required'}
+                </Text>
+              </View>
+              <Text className="mt-1 text-xs text-slate-600">
+                {stripeAvailable
+                  ? 'Opens Stripe Checkout and verifies payment status on the server before marking paid.'
+                  : 'STRIPE_SECRET_KEY is not configured on the server yet. Select Cash below to complete demo booking without a fake payment.'}
+              </Text>
+            </Pressable>
+
+            <Pressable
+              onPress={() => setPaymentMethod('cash')}
+              className={`rounded-2xl border p-4 ${
+                effectivePaymentMethod === 'cash'
+                  ? 'border-blue-600 bg-blue-50/70'
+                  : 'border-slate-200 bg-white'
+              }`}>
+              <View className="flex-row items-center justify-between">
+                <Text className="text-sm font-extrabold text-slate-900">
+                  Pay Driver (Cash)
+                </Text>
+                <Text className="text-xs font-bold text-emerald-700">Available</Text>
+              </View>
+              <Text className="mt-1 text-xs text-slate-600">
+                Saves the validated booking in the database with payment pending until trip completion.
+              </Text>
+            </Pressable>
+          </View>
+
+          {errorMessage ? (
+            <View className="mt-3 rounded-2xl bg-rose-50 p-3">
+              <Text className="text-xs font-semibold text-rose-700">{errorMessage}</Text>
+            </View>
+          ) : null}
+        </ScrollView>
+
+        <View className="border-t border-slate-200 bg-white px-5 py-3">
+          <View className="mb-2 flex-row items-center justify-between">
+            <Text className="text-xs font-semibold text-slate-500">Server-verified fare</Text>
+            <Text className="text-lg font-extrabold text-slate-900">₹{estimate.fareInr}</Text>
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            disabled={isSubmitting || (effectivePaymentMethod === 'stripe' && !stripeAvailable)}
+            onPress={() => void handleConfirmAndPay()}
+            className={`items-center justify-center rounded-2xl py-3.5 ${
+              isSubmitting || (effectivePaymentMethod === 'stripe' && !stripeAvailable)
+                ? 'bg-blue-300'
+                : 'bg-blue-600'
+            }`}>
+            {isSubmitting ? (
+              <ActivityIndicator color="#FFFFFF" />
+            ) : (
+              <Text className="text-sm font-extrabold text-white">
+                {paymentMethod === 'stripe'
+                  ? stripeAvailable
+                    ? `Pay ₹${estimate.fareInr} via Stripe`
+                    : 'Stripe Key Not Configured (Choose Cash)'
+                  : `Confirm Booking · ₹${estimate.fareInr}`}
+              </Text>
+            )}
+          </Pressable>
         </View>
-      </ScrollView>
-      <View style={styles.footer}>
-        {bookingError ? <Text style={styles.bookingError}>{bookingError}</Text> : null}
-        <View style={styles.totalRow}>
-          <Text style={styles.totalLabel}>Estimated fare · payable to driver</Text>
-          <Text style={styles.totalValue}>{ride.price}</Text>
-        </View>
-        <Pressable
-          accessibilityRole="button"
-          disabled={isBooking}
-          onPress={handlePayment}
-          style={({ pressed }) => [
-            styles.payButton,
-            isBooking && styles.payButtonDisabled,
-            pressed && styles.pressed,
-          ]}>
-          <Text style={styles.payButtonText}>{isBooking ? 'Saving request…' : `Request ride · ${ride.price}`}</Text>
-          <Text style={styles.payArrow}>→</Text>
-        </Pressable>
       </View>
     </SafeAreaView>
   );
 }
-
-function PaymentRow({
-  selected,
-  mark,
-  title,
-  detail,
-  onPress,
-}: {
-  selected: boolean;
-  mark: string;
-  title: string;
-  detail: string;
-  onPress: () => void;
-}) {
-  return (
-    <Pressable
-      accessibilityRole="radio"
-      accessibilityState={{ selected }}
-      onPress={onPress}
-      style={({ pressed }) => [styles.paymentRow, pressed && styles.pressed]}>
-      <View style={[styles.paymentMark, selected && styles.selectedPaymentMark]}>
-        <Text style={[styles.paymentMarkText, selected && styles.selectedPaymentMarkText]}>
-          {mark}
-        </Text>
-      </View>
-      <View style={styles.paymentCopy}>
-        <Text style={styles.paymentTitle}>{title}</Text>
-        <Text style={styles.paymentDetail}>{detail}</Text>
-      </View>
-      <View style={[styles.radio, selected && styles.radioSelected]}>
-        {selected ? <View style={styles.radioDot} /> : null}
-      </View>
-    </Pressable>
-  );
-}
-
-const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: '#F7F9FC',
-  },
-  header: {
-    minHeight: 60,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 20,
-  },
-  backButton: {
-    width: 38,
-    height: 38,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: 14,
-    backgroundColor: '#FFFFFF',
-  },
-  backArrow: {
-    marginTop: -4,
-    color: '#263C52',
-    fontSize: 30,
-    lineHeight: 34,
-  },
-  headerTitle: {
-    color: '#172B40',
-    fontSize: 15,
-    fontWeight: '800',
-  },
-  headerSpacer: {
-    width: 38,
-  },
-  content: {
-    width: '100%',
-    maxWidth: 560,
-    alignSelf: 'center',
-    paddingHorizontal: 20,
-    paddingBottom: 24,
-  },
-  mapCard: {
-    height: 145,
-    overflow: 'hidden',
-    borderRadius: 21,
-    backgroundColor: '#E7F1E9',
-    position: 'relative',
-  },
-  mapPark: {
-    position: 'absolute',
-    right: -18,
-    top: -24,
-    width: 125,
-    height: 100,
-    borderRadius: 34,
-    backgroundColor: '#D5E9D9',
-  },
-  mapRoad: {
-    position: 'absolute',
-    top: 65,
-    left: -20,
-    width: '120%',
-    height: 25,
-    backgroundColor: '#FFFFFF',
-    transform: [{ rotate: '-13deg' }],
-  },
-  mapRoute: {
-    position: 'absolute',
-    top: 39,
-    left: '34%',
-    width: '28%',
-    height: 53,
-    borderLeftWidth: 3,
-    borderBottomWidth: 3,
-    borderColor: '#0286FF',
-    borderBottomLeftRadius: 20,
-    transform: [{ rotate: '18deg' }],
-  },
-  mapStart: {
-    position: 'absolute',
-    left: '31%',
-    bottom: 39,
-    width: 13,
-    height: 13,
-    borderRadius: 7,
-    borderWidth: 3,
-    borderColor: '#0286FF',
-    backgroundColor: '#FFFFFF',
-  },
-  mapEnd: {
-    position: 'absolute',
-    top: 27,
-    right: '32%',
-    width: 13,
-    height: 13,
-    borderRadius: 7,
-    borderWidth: 3,
-    borderColor: '#FF9455',
-    backgroundColor: '#FFFFFF',
-  },
-  mapDistance: {
-    position: 'absolute',
-    right: 12,
-    bottom: 11,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    borderRadius: 11,
-    backgroundColor: '#FFFFFF',
-  },
-  mapDistanceText: {
-    color: '#506276',
-    fontSize: 9,
-    fontWeight: '700',
-  },
-  routeCard: {
-    flexDirection: 'row',
-    marginTop: 14,
-    padding: 15,
-    borderRadius: 19,
-    backgroundColor: '#FFFFFF',
-  },
-  routeTrack: {
-    width: 18,
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginRight: 11,
-    paddingVertical: 3,
-  },
-  originDot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-    borderWidth: 3,
-    borderColor: '#0286FF',
-  },
-  routeDashes: {
-    height: 23,
-    borderLeftWidth: 1,
-    borderStyle: 'dashed',
-    borderColor: '#AAB8C8',
-  },
-  destSquare: {
-    width: 9,
-    height: 9,
-    borderRadius: 2,
-    backgroundColor: '#FF9C5C',
-  },
-  routeDetails: {
-    flex: 1,
-  },
-  routeRow: {
-    minHeight: 35,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  routeCopy: {
-    flex: 1,
-    paddingRight: 12,
-  },
-  routeLabel: {
-    color: '#9BA7B5',
-    fontSize: 8,
-    fontWeight: '800',
-    letterSpacing: 1,
-  },
-  routePlace: {
-    marginTop: 3,
-    color: '#2A3E53',
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  routeTime: {
-    color: '#7D8B9B',
-    fontSize: 10,
-    fontWeight: '600',
-  },
-  routeDivider: {
-    height: 1,
-    marginVertical: 6,
-    backgroundColor: '#EEF1F5',
-  },
-  sectionTitle: {
-    color: '#172B40',
-    fontSize: 15,
-    fontWeight: '800',
-  },
-  rideCard: {
-    minHeight: 69,
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginTop: 9,
-    paddingHorizontal: 13,
-    borderRadius: 17,
-    backgroundColor: '#FFFFFF',
-  },
-  rideIcon: {
-    width: 40,
-    height: 40,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: 14,
-    backgroundColor: '#EAF5FF',
-  },
-  rideIconText: {
-    color: '#0286FF',
-    fontSize: 16,
-    fontWeight: '800',
-  },
-  rideDetails: {
-    flex: 1,
-    marginLeft: 11,
-  },
-  rideName: {
-    color: '#24384D',
-    fontSize: 12,
-    fontWeight: '800',
-  },
-  rideDescription: {
-    marginTop: 4,
-    color: '#8995A4',
-    fontSize: 10,
-  },
-  ridePrice: {
-    color: '#26394D',
-    fontSize: 13,
-    fontWeight: '800',
-  },
-  paymentHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginTop: 21,
-    marginBottom: 9,
-  },
-  secureLabel: {
-    color: '#35A77F',
-    fontSize: 8,
-    fontWeight: '800',
-    letterSpacing: 1,
-  },
-  paymentList: {
-    paddingHorizontal: 13,
-    borderRadius: 18,
-    backgroundColor: '#FFFFFF',
-  },
-  paymentRow: {
-    minHeight: 61,
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  paymentMark: {
-    width: 35,
-    height: 35,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: 11,
-    backgroundColor: '#F0F3F7',
-  },
-  selectedPaymentMark: {
-    backgroundColor: '#EAF5FF',
-  },
-  paymentMarkText: {
-    color: '#6F7F90',
-    fontSize: 12,
-    fontWeight: '800',
-  },
-  selectedPaymentMarkText: {
-    color: '#0286FF',
-  },
-  paymentCopy: {
-    flex: 1,
-    marginLeft: 10,
-  },
-  paymentTitle: {
-    color: '#26394D',
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  paymentDetail: {
-    marginTop: 3,
-    color: '#929EAC',
-    fontSize: 9,
-  },
-  paymentDivider: {
-    height: StyleSheet.hairlineWidth,
-    backgroundColor: '#EDF1F5',
-  },
-  radio: {
-    width: 17,
-    height: 17,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1.5,
-    borderColor: '#CDD6E0',
-    borderRadius: 9,
-  },
-  radioSelected: {
-    borderColor: '#0286FF',
-  },
-  radioDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: '#0286FF',
-  },
-  footer: {
-    paddingHorizontal: 20,
-    paddingTop: 10,
-    paddingBottom: 10,
-    backgroundColor: '#F7F9FC',
-  },
-  bookingError: {
-    marginBottom: 9,
-    color: '#C43C3C',
-    fontSize: 11,
-    textAlign: 'center',
-  },
-  totalRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 10,
-  },
-  totalLabel: {
-    color: '#788699',
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  totalValue: {
-    color: '#172B40',
-    fontSize: 16,
-    fontWeight: '800',
-  },
-  payButton: {
-    minHeight: 53,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 9,
-    borderRadius: 16,
-    backgroundColor: '#0286FF',
-  },
-  payButtonDisabled: {
-    backgroundColor: '#85BDF2',
-  },
-  payButtonText: {
-    color: '#FFFFFF',
-    fontSize: 14,
-    fontWeight: '800',
-  },
-  payArrow: {
-    color: '#FFFFFF',
-    fontSize: 19,
-  },
-  pressed: {
-    opacity: 0.82,
-  },
-});
