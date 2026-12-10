@@ -1,24 +1,14 @@
 import { useAuth } from '@clerk/expo';
-import { Redirect } from 'expo-router';
-import { ActivityIndicator, View } from 'react-native';
-
-import AppTabs from '@/components/app-tabs';
-import { useTheme } from '@/hooks/use-theme';
+import { Redirect, Stack } from 'expo-router';
+import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
 export default function HomeLayout() {
-  const { isSignedIn, isLoaded } = useAuth();
-  const theme = useTheme();
+  const { isLoaded, isSignedIn } = useAuth();
 
   if (!isLoaded) {
     return (
-      <View
-        style={{
-          flex: 1,
-          justifyContent: 'center',
-          alignItems: 'center',
-          backgroundColor: theme.background,
-        }}>
-        <ActivityIndicator size="large" />
+      <View style={styles.loading}>
+        <ActivityIndicator size="large" color="#0286FF" />
       </View>
     );
   }
@@ -27,5 +17,14 @@ export default function HomeLayout() {
     return <Redirect href="/(auth)/sign-in" />;
   }
 
-  return <AppTabs />;
+  return <Stack screenOptions={{ headerShown: false }} />;
 }
+
+const styles = StyleSheet.create({
+  loading: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#F7F9FC',
+  },
+});

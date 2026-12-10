@@ -34,7 +34,13 @@
         }
       ],
       "@clerk/expo",
-      "expo-secure-store"
+      "expo-secure-store",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "RideNest uses your location to set a pickup point and find nearby rides."
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true,
