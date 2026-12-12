@@ -3,15 +3,12 @@ import { Redirect, Stack } from 'expo-router';
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
 import { useRideStore } from '@/store/ride-store';
-import { loadDemoSession } from '@/utils/portal-storage';
 
 export default function HomeLayout() {
   const { isLoaded, isSignedIn } = useAuth();
-  const { demoSession } = useRideStore();
-  const activeDemo = demoSession ?? loadDemoSession();
-  const isAuthenticated = Boolean(isSignedIn || activeDemo);
+  const { hasHydratedClient, demoSession } = useRideStore();
 
-  if (!isLoaded && !activeDemo) {
+  if (!hasHydratedClient || (!isLoaded && !demoSession)) {
     return (
       <View style={styles.loading}>
         <ActivityIndicator size="large" color="#0286FF" />
@@ -19,7 +16,7 @@ export default function HomeLayout() {
     );
   }
 
-  if (!isAuthenticated) {
+  if (!isSignedIn && !demoSession) {
     return <Redirect href="/(auth)/sign-in" />;
   }
 

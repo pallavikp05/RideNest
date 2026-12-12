@@ -5,15 +5,12 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { OnboardingSlides } from '@/components/onboarding-slides';
 import { useRideStore } from '@/store/ride-store';
-import { loadDemoSession, loadPortalRolePreference } from '@/utils/portal-storage';
 
 export default function IndexRoute() {
   const { isLoaded, isSignedIn } = useAuth();
-  const { demoSession, intendedPortalRole, userRole } = useRideStore();
-  const activeDemo = demoSession ?? loadDemoSession();
-  const isAuthenticated = Boolean(isSignedIn || activeDemo);
+  const { hasHydratedClient, demoSession, intendedPortalRole, userRole } = useRideStore();
 
-  if (!isLoaded && !activeDemo) {
+  if (!hasHydratedClient || (!isLoaded && !demoSession)) {
     return (
       <SafeAreaView style={styles.loading}>
         <ActivityIndicator size="large" color="#0286FF" />
@@ -21,9 +18,8 @@ export default function IndexRoute() {
     );
   }
 
-  if (isAuthenticated) {
-    const preferred =
-      intendedPortalRole ?? loadPortalRolePreference() ?? activeDemo?.role ?? userRole;
+  if (isSignedIn || demoSession) {
+    const preferred = intendedPortalRole ?? demoSession?.role ?? userRole;
     return <Redirect href={preferred === 'driver' ? '/(home)/driver' : '/(home)/home'} />;
   }
 

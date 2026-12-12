@@ -4,16 +4,13 @@ import { ActivityIndicator, View } from 'react-native';
 
 import { useTheme } from '@/hooks/use-theme';
 import { useRideStore } from '@/store/ride-store';
-import { loadDemoSession, loadPortalRolePreference } from '@/utils/portal-storage';
 
 export default function AuthRoutesLayout() {
   const { isSignedIn, isLoaded } = useAuth();
   const theme = useTheme();
-  const { demoSession, intendedPortalRole, userRole } = useRideStore();
-  const activeDemo = demoSession ?? loadDemoSession();
-  const isAuthenticated = Boolean(isSignedIn || activeDemo);
+  const { hasHydratedClient, demoSession, intendedPortalRole, userRole } = useRideStore();
 
-  if (!isLoaded && !activeDemo) {
+  if (!hasHydratedClient || (!isLoaded && !demoSession)) {
     return (
       <View
         style={{
@@ -27,9 +24,8 @@ export default function AuthRoutesLayout() {
     );
   }
 
-  if (isAuthenticated) {
-    const preferred =
-      intendedPortalRole ?? loadPortalRolePreference() ?? activeDemo?.role ?? userRole;
+  if (isSignedIn || demoSession) {
+    const preferred = intendedPortalRole ?? demoSession?.role ?? userRole;
     return <Redirect href={preferred === 'driver' ? '/(home)/driver' : '/(home)/home'} />;
   }
 

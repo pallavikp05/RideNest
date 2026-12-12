@@ -7,7 +7,7 @@ export async function POST(request: Request, params?: { id?: string }) {
   if (auth.response || !auth.user) return auth.response!;
 
   const user = await upsertUser(auth.user);
-  if (user.role !== 'driver' && user.role !== 'both') {
+  if (user.role !== 'driver') {
     return Response.json(
       { error: 'Forbidden: driver role is required to update ride state.' },
       { status: 403 }
@@ -53,7 +53,7 @@ export async function POST(request: Request, params?: { id?: string }) {
       return Response.json(
         {
           error:
-            'Invalid Trip Start OTP. Enter the 4-digit OTP shown on the rider booking screen to confirm & start this trip.',
+            'Invalid Trip Start OTP. Enter the 4-digit OTP shown on this driver trip card to confirm & start this trip.',
         },
         { status: 400 }
       );
@@ -61,5 +61,5 @@ export async function POST(request: Request, params?: { id?: string }) {
   }
 
   const updated = await updateRideStatus(ride.id, nextStatus as RideStatus);
-  return Response.json({ ride: { ...updated, startOtp: undefined } });
+  return Response.json({ ride: updated });
 }

@@ -113,7 +113,7 @@ export function OnboardingSlides() {
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
-    backgroundColor: '#F7F9FC',
+    backgroundColor: '#F6F8F5',
     paddingHorizontal: 24,
   },
   topBar: {
@@ -133,7 +133,7 @@ const styles = StyleSheet.create({
     borderRadius: 11,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#0286FF',
+    backgroundColor: '#0E7A5A',
   },
   brandMarkText: {
     color: '#FFFFFF',
@@ -158,8 +158,8 @@ const styles = StyleSheet.create({
   artCard: {
     height: 310,
     overflow: 'hidden',
-    borderRadius: 30,
-    backgroundColor: '#E8F3FF',
+    borderRadius: 24,
+    backgroundColor: '#E6F2EE',
     position: 'relative',
   },
   artGlow: {
@@ -167,7 +167,7 @@ const styles = StyleSheet.create({
     width: 280,
     height: 280,
     borderRadius: 140,
-    backgroundColor: '#D5EAFE',
+    backgroundColor: '#D1EAE2',
     right: -62,
     top: 16,
   },
@@ -187,7 +187,7 @@ const styles = StyleSheet.create({
     height: 2,
     left: -54,
     top: 163,
-    backgroundColor: '#BBD9F7',
+    backgroundColor: '#A7D7C7',
     transform: [{ rotate: '-31deg' }],
   },
   mapBlockOne: {
@@ -197,7 +197,7 @@ const styles = StyleSheet.create({
     left: 28,
     top: 29,
     borderRadius: 18,
-    backgroundColor: '#D1E9FD',
+    backgroundColor: '#CFE8DF',
     transform: [{ rotate: '-12deg' }],
   },
   mapBlockTwo: {
@@ -207,7 +207,7 @@ const styles = StyleSheet.create({
     right: 42,
     top: 40,
     borderRadius: 16,
-    backgroundColor: '#D3EAFD',
+    backgroundColor: '#CFE8DF',
     transform: [{ rotate: '14deg' }],
   },
   mapBlockThree: {
@@ -217,7 +217,7 @@ const styles = StyleSheet.create({
     right: 80,
     bottom: 26,
     borderRadius: 15,
-    backgroundColor: '#D4EAFE',
+    backgroundColor: '#CFE8DF',
     transform: [{ rotate: '-10deg' }],
   },
   artBadge: {
@@ -333,14 +333,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
   },
   eyebrow: {
-    color: '#0286FF',
+    color: '#0E7A5A',
     fontSize: 11,
     fontWeight: '800',
     letterSpacing: 1.8,
   },
   title: {
     marginTop: 11,
-    color: '#102033',
+    color: '#111827',
     fontSize: 36,
     lineHeight: 42,
     fontWeight: '800',
@@ -372,7 +372,7 @@ const styles = StyleSheet.create({
   },
   activeDot: {
     width: 22,
-    backgroundColor: '#0286FF',
+    backgroundColor: '#0E7A5A',
   },
   primaryButton: {
     minHeight: 58,
@@ -380,8 +380,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 10,
-    borderRadius: 18,
-    backgroundColor: '#0286FF',
+    borderRadius: 12,
+    backgroundColor: '#0E7A5A',
   },
   primaryButtonText: {
     color: '#FFFFFF',

@@ -5,18 +5,19 @@ import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-nati
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { SavedRideRow } from '@/components/saved-ride-row';
+import { getTranslations } from '@/constants/i18n';
 import { useClerkToken } from '@/hooks/use-clerk-token';
 import { RideNestApi } from '@/services/api';
 import { useRideStore } from '@/store/ride-store';
-import { loadDemoSession } from '@/utils/portal-storage';
 
 export default function MyRidesScreen() {
   const { isLoaded, isSignedIn } = useAuth();
   const getToken = useClerkToken();
 
-  const { demoSession, rideHistory, setRideHistory } = useRideStore();
-  const activeDemo = demoSession ?? loadDemoSession();
-  const isAuthenticated = Boolean(isSignedIn || activeDemo);
+  const { hasHydratedClient, language, demoSession, userRole, rideHistory, setRideHistory } =
+    useRideStore();
+  const t = getTranslations(language);
+  const isAuthenticated = Boolean(hasHydratedClient && (isSignedIn || demoSession));
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [persistenceMode, setPersistenceMode] = useState<string>('');
@@ -38,14 +39,14 @@ export default function MyRidesScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      if (isAuthenticated) void loadHistory();
-    }, [isAuthenticated, loadHistory])
+      if (isAuthenticated && userRole !== 'driver') void loadHistory();
+    }, [isAuthenticated, loadHistory, userRole])
   );
 
-  if (!isLoaded && !activeDemo) {
+  if (!hasHydratedClient || (!isLoaded && !demoSession)) {
     return (
-      <View className="flex-1 items-center justify-center bg-slate-50">
-        <ActivityIndicator size="large" color="#0286FF" />
+      <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: '#F6F8F5' }}>
+        <ActivityIndicator size="large" color="#0E7A5A" />
       </View>
     );
   }
@@ -54,23 +55,27 @@ export default function MyRidesScreen() {
     return <Redirect href="/(auth)/sign-in" />;
   }
 
+  if (userRole === 'driver') {
+    return <Redirect href="/(home)/driver" />;
+  }
+
   return (
-    <SafeAreaView className="flex-1 bg-slate-50">
+    <SafeAreaView className="flex-1" style={{ backgroundColor: '#F6F8F5' }}>
       <View className="mx-auto w-full max-w-xl flex-1">
         <View className="flex-row items-center justify-between px-5 py-3">
           <Pressable
             accessibilityRole="button"
             onPress={() => (router.canGoBack() ? router.back() : router.replace('/(home)/home'))}
             className="h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white">
-            <Text className="text-2xl font-bold text-slate-700">‹</Text>
+            <Text className="text-2xl font-bold text-[#111827]">‹</Text>
           </Pressable>
-          <Text className="text-base font-extrabold text-slate-900">Ride History</Text>
+          <Text className="text-base font-extrabold text-[#111827]">{t.myRidesTab}</Text>
           <View className="w-10" />
         </View>
 
         <ScrollView contentContainerClassName="px-5 pb-8" showsVerticalScrollIndicator={false}>
           <Text className="mb-3 text-xs text-slate-500">
-            Persisted trips ({persistenceMode === 'neon_postgres' ? 'Neon PostgreSQL' : 'Dev Fallback Store'})
+            RideNest trips ({persistenceMode === 'neon_postgres' ? 'Neon PostgreSQL' : 'Local Session Store'})
           </Text>
 
           <View className="rounded-3xl border border-slate-200 bg-white px-4 py-1">

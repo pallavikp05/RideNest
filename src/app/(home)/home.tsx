@@ -1,5 +1,5 @@
 import { useUser } from '@clerk/expo';
-import { router, useFocusEffect } from 'expo-router';
+import { Redirect, router, useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
@@ -14,8 +14,15 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { RideMap } from '@/components/ride-map';
 import { SavedRideRow } from '@/components/saved-ride-row';
+import { SosSafetyButton } from '@/components/sos-button';
+import { getTranslations } from '@/constants/i18n';
 import { RIDE_OPTIONS } from '@/constants/rides';
-import { haversineKm, type PlaceSuggestion } from '@/constants/rural';
+import {
+  DEFAULT_RURAL_ROUTE,
+  haversineKm,
+  SEED_DRIVER_OFFSETS,
+  type PlaceSuggestion,
+} from '@/constants/rural';
 import { useClerkToken } from '@/hooks/use-clerk-token';
 import { RideNestApi } from '@/services/api';
 import { DeviceLocation } from '@/services/location';
@@ -28,6 +35,8 @@ export default function RideHomeScreen() {
   const getToken = useClerkToken();
 
   const {
+    language,
+    userRole,
     pickup,
     destination,
     liveLocation,
@@ -39,7 +48,6 @@ export default function RideHomeScreen() {
     hoursAhead,
     seatsRequested,
     rideHistory,
-    serviceHealth,
     setPickup,
     setDestination,
     setLiveLocation,
@@ -53,9 +61,14 @@ export default function RideHomeScreen() {
     setServiceHealth,
     setUserRole,
   } = useRideStore();
+  const t = getTranslations(language);
 
-  const [pickupQuery, setPickupQuery] = useState(pickup?.label ?? '');
-  const [dropQuery, setDropQuery] = useState(destination?.label ?? '');
+  const [pickupQuery, setPickupQuery] = useState(
+    pickup?.label ?? DEFAULT_RURAL_ROUTE.pickup.label
+  );
+  const [dropQuery, setDropQuery] = useState(
+    destination?.label ?? DEFAULT_RURAL_ROUTE.destination.label
+  );
   const [activeField, setActiveField] = useState<SearchField>('drop');
   const [pickTarget, setPickTarget] = useState<SearchField | null>(null);
   const [suggestions, setSuggestions] = useState<PlaceSuggestion[]>([]);
@@ -78,18 +91,22 @@ export default function RideHomeScreen() {
       setServiceHealth(health);
 
       if (token) {
-        const currentState = useRideStore.getState();
-        const refLat = currentState.pickup?.lat ?? currentState.liveLocation?.lat;
-        const refLng = currentState.pickup?.lng ?? currentState.liveLocation?.lng;
-        const [meRes, bookingsRes, driversRes] = await Promise.all([
-          RideNestApi.getMe(token),
-          RideNestApi.getBookings(token),
-          RideNestApi.getNearbyDrivers(token, refLat, refLng, currentState.pickup?.label),
-        ]);
+        const meRes = await RideNestApi.getMe(token);
         setUserRole(meRes.user.role);
+        if (meRes.user.role === 'driver') {
+          return;
+        }
         if (meRes.user.fullName && meRes.user.fullName !== 'RideNest User') {
           setSavedDisplayName(meRes.user.fullName);
         }
+
+        const currentState = useRideStore.getState();
+        const refLat = currentState.pickup?.lat ?? currentState.liveLocation?.lat;
+        const refLng = currentState.pickup?.lng ?? currentState.liveLocation?.lng;
+        const [bookingsRes, driversRes] = await Promise.all([
+          RideNestApi.getBookings(token),
+          RideNestApi.getNearbyDrivers(token, refLat, refLng, currentState.pickup?.label),
+        ]);
         setRideHistory(bookingsRes.rides);
         setNearbyDrivers(driversRes.drivers);
         setLocalClusters(driversRes.clusters);
@@ -156,6 +173,15 @@ export default function RideHomeScreen() {
       );
     }
   }, [getToken, setLiveLocation, setLocalClusters, setLocationStatus, setNearbyDrivers, setPickup]);
+
+  const applyDefaultRuralRoute = useCallback(() => {
+    setPickup(DEFAULT_RURAL_ROUTE.pickup);
+    setDestination(DEFAULT_RURAL_ROUTE.destination);
+    setPickupQuery(DEFAULT_RURAL_ROUTE.pickup.label);
+    setDropQuery(DEFAULT_RURAL_ROUTE.destination.label);
+    setSuggestions([]);
+    setPlacesWarning(null);
+  }, [setDestination, setPickup]);
 
   useEffect(() => {
     if (locationPermissionState !== 'checking' || pickup) return;
@@ -324,20 +350,52 @@ export default function RideHomeScreen() {
     setDropQuery(nextDropLabel);
   };
 
-  const driverMarkers = useMemo(
-    () =>
-      nearbyDrivers.map((d) => ({
+  const driverMarkers = useMemo(() => {
+    if (nearbyDrivers.length >= 4) {
+      return nearbyDrivers.map((d) => ({
         id: d.id,
         label: d.name,
         lat: d.currentLat,
         lng: d.currentLng,
         vehicleType: d.vehicleType,
-      })),
-    [nearbyDrivers]
-  );
+      }));
+    }
+    const baseLat = pickup?.lat ?? liveLocation?.lat ?? DEFAULT_RURAL_ROUTE.pickup.lat;
+    const baseLng = pickup?.lng ?? liveLocation?.lng ?? DEFAULT_RURAL_ROUTE.pickup.lng;
+    const defaults = [
+      { id: 'drv_ramesh', label: 'Ramesh Kumar', vehicleType: 'auto' },
+      { id: 'drv_priya', label: 'Priya S', vehicleType: 'bike' },
+      { id: 'drv_anil', label: 'Anil Gowda', vehicleType: 'car' },
+      { id: 'drv_karthik', label: 'Karthik N.', vehicleType: 'car' },
+    ];
+    return defaults.map((d) => {
+      const existing = nearbyDrivers.find((n) => n.id === d.id);
+      if (existing) {
+        return {
+          id: existing.id,
+          label: existing.name,
+          lat: existing.currentLat,
+          lng: existing.currentLng,
+          vehicleType: existing.vehicleType,
+        };
+      }
+      const off = SEED_DRIVER_OFFSETS[d.id] ?? { dLat: 0.008, dLng: 0.008 };
+      return {
+        id: d.id,
+        label: d.label,
+        lat: Number((baseLat + off.dLat).toFixed(5)),
+        lng: Number((baseLng + off.dLng).toFixed(5)),
+        vehicleType: d.vehicleType,
+      };
+    });
+  }, [liveLocation?.lat, liveLocation?.lng, nearbyDrivers, pickup?.lat, pickup?.lng]);
+
+  if (userRole === 'driver') {
+    return <Redirect href="/(home)/driver" />;
+  }
 
   return (
-    <SafeAreaView className="flex-1 bg-slate-50">
+    <SafeAreaView className="flex-1" style={{ backgroundColor: '#F6F8F5' }}>
       <ScrollView
         contentContainerClassName="mx-auto w-full max-w-xl px-5 pb-10 pt-3"
         keyboardShouldPersistTaps="handled"
@@ -345,46 +403,51 @@ export default function RideHomeScreen() {
         {/* Header */}
         <View className="mb-4 flex-row items-center justify-between">
           <View className="flex-1 pr-3">
-            <Text className="text-xs font-semibold text-slate-500">Hello, {firstName}</Text>
-            <Text className="mt-0.5 text-2xl font-extrabold tracking-tight text-slate-900">
+            <Text className="text-xs font-semibold text-slate-500">
+              {t.hello}, {firstName}
+            </Text>
+            <Text className="mt-0.5 text-2xl font-extrabold tracking-tight text-[#111827]">
               RideNest
             </Text>
           </View>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Open profile"
-            onPress={() => router.push('/profile')}
-            className="h-11 w-11 items-center justify-center overflow-hidden rounded-full bg-blue-100">
-            {user?.imageUrl ? (
-              <Image source={{ uri: user.imageUrl }} className="h-full w-full" />
-            ) : (
-              <Text className="text-base font-extrabold text-blue-600">
-                {firstName.slice(0, 1).toUpperCase()}
-              </Text>
-            )}
-          </Pressable>
-        </View>
-
-        {/* Service Boundary Status */}
-        {serviceHealth ? (
-          <View className="mb-4 rounded-2xl border border-slate-200 bg-white p-3">
-            <Text className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
-              Service Status
-            </Text>
-            <Text className="mt-1 text-xs text-slate-700">
-              DB: {serviceHealth.services.neonDatabaseConfigured ? 'Neon PostgreSQL' : 'Dev Store'} ·{' '}
-              Map: OpenStreetMap (Free) ·{' '}
-              Stripe: {serviceHealth.services.stripeConfigured ? 'Connected' : 'Cash Mode'}
-            </Text>
+          <View className="flex-row items-center gap-2">
+            <SosSafetyButton
+              lat={pickup?.lat ?? liveLocation?.lat}
+              lng={pickup?.lng ?? liveLocation?.lng}
+            />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Open profile"
+              onPress={() => router.push('/profile')}
+              className="h-11 w-11 items-center justify-center overflow-hidden rounded-full"
+              style={{ backgroundColor: '#E6F2EE' }}>
+              {user?.imageUrl ? (
+                <Image source={{ uri: user.imageUrl }} className="h-full w-full" />
+              ) : (
+                <Text className="text-base font-extrabold" style={{ color: '#0E7A5A' }}>
+                  {firstName.slice(0, 1).toUpperCase()}
+                </Text>
+              )}
+            </Pressable>
           </View>
-        ) : null}
+        </View>
 
         {/* Manual Pickup + Drop Search Card */}
         <View className="rounded-3xl border border-slate-200 bg-white p-4 shadow-sm">
+          {/* Quick Sample Route Pill */}
+          <Pressable
+            onPress={applyDefaultRuralRoute}
+            className="mb-3 self-start rounded-full px-3 py-1"
+            style={{ backgroundColor: '#E6F2EE' }}>
+            <Text className="text-[11px] font-extrabold" style={{ color: '#0E7A5A' }}>
+              {t.sampleRouteBtn}
+            </Text>
+          </Pressable>
+
           {/* Pickup */}
           <View className="flex-row items-center justify-between">
-            <Text className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
-              Pickup Location
+            <Text className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+              {t.pickupLocation}
             </Text>
             <View className="flex-row items-center gap-2">
               <Pressable
@@ -392,11 +455,11 @@ export default function RideHomeScreen() {
                   setLocationStatus('checking', 'Detecting your current GPS location…');
                   void detectCurrentGpsPickup();
                 }}>
-                <Text className="text-[11px] font-bold text-blue-600">Use GPS</Text>
+                <Text className="text-[11px] font-bold text-[#0E7A5A]">{t.useGps}</Text>
               </Pressable>
               <Pressable onPress={() => setPickTarget((prev) => (prev === 'pickup' ? null : 'pickup'))}>
-                <Text className="text-[11px] font-bold text-emerald-700">
-                  {pickTarget === 'pickup' ? 'Tap map…' : 'Pick on Map'}
+                <Text className="text-[11px] font-bold text-[#0E7A5A]">
+                  {pickTarget === 'pickup' ? 'Tap map…' : t.pickOnMap}
                 </Text>
               </Pressable>
             </View>
@@ -435,12 +498,12 @@ export default function RideHomeScreen() {
 
           {/* Drop */}
           <View className="flex-row items-center justify-between">
-            <Text className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
-              Drop-off Location
+            <Text className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+              {t.dropLocation}
             </Text>
             <Pressable onPress={() => setPickTarget((prev) => (prev === 'drop' ? null : 'drop'))}>
-              <Text className="text-[11px] font-bold text-emerald-700">
-                {pickTarget === 'drop' ? 'Tap map…' : 'Pick on Map'}
+              <Text className="text-[11px] font-bold text-[#0E7A5A]">
+                {pickTarget === 'drop' ? 'Tap map…' : t.pickOnMap}
               </Text>
             </Pressable>
           </View>
@@ -499,50 +562,50 @@ export default function RideHomeScreen() {
             accessibilityRole="button"
             disabled={!pickup || !destination || isLoadingRoute || !routeQuote}
             onPress={() => router.push('/(home)/choose-rider')}
-            className={`mt-4 flex-row items-center justify-center rounded-2xl py-3.5 ${
-              pickup && destination && routeQuote && !isLoadingRoute
-                ? 'bg-blue-600'
-                : 'bg-blue-300'
-            }`}>
+            className="mt-4 flex-row items-center justify-center rounded-xl py-3.5"
+            style={{
+              backgroundColor: '#0E7A5A',
+              opacity: pickup && destination && routeQuote && !isLoadingRoute ? 1 : 0.5,
+            }}>
             {isLoadingRoute ? (
               <ActivityIndicator color="#FFFFFF" />
             ) : (
               <Text className="text-sm font-extrabold text-white">
                 {pickup && destination && routeQuote
-                  ? `Choose Ride · ${routeQuote.directions.distanceKm.toFixed(1)} km (~${routeQuote.directions.durationMin} min)`
+                  ? `${t.chooseDriverCta} · ${routeQuote.directions.distanceKm.toFixed(1)} km (~${routeQuote.directions.durationMin} min)`
                   : 'Pick both Pickup and Drop-off to continue'}
               </Text>
             )}
           </Pressable>
         </View>
 
-        {/* OpenStreetMap */}
+        {/* OpenStreetMap (Always shows Rider pin, 4 driver pins, and blue route polyline) */}
         <View className="mt-5">
           <View className="mb-2 flex-row items-center justify-between">
-            <Text className="text-base font-extrabold text-slate-900">OpenStreetMap Live View</Text>
+            <Text className="text-base font-extrabold text-[#111827]">{t.mapTitle}</Text>
             {routeQuote ? (
-              <View className="rounded-full bg-emerald-100 px-2.5 py-1">
-                <Text className="text-[11px] font-bold text-emerald-800">
+              <View className="rounded-full px-2.5 py-1" style={{ backgroundColor: '#E6F2EE' }}>
+                <Text className="text-[11px] font-bold" style={{ color: '#0E7A5A' }}>
                   {routeQuote.cluster.name}
                 </Text>
               </View>
             ) : null}
           </View>
           <RideMap
-            pickupLat={pickup?.lat}
-            pickupLng={pickup?.lng}
-            pickupLabel={pickup?.label}
-            dropLat={destination?.lat}
-            dropLng={destination?.lng}
-            dropLabel={destination?.label}
-            liveLat={liveLocation?.lat}
-            liveLng={liveLocation?.lng}
+            pickupLat={pickup?.lat ?? DEFAULT_RURAL_ROUTE.pickup.lat}
+            pickupLng={pickup?.lng ?? DEFAULT_RURAL_ROUTE.pickup.lng}
+            pickupLabel={pickup?.label ?? DEFAULT_RURAL_ROUTE.pickup.label}
+            dropLat={destination?.lat ?? DEFAULT_RURAL_ROUTE.destination.lat}
+            dropLng={destination?.lng ?? DEFAULT_RURAL_ROUTE.destination.lng}
+            dropLabel={destination?.label ?? DEFAULT_RURAL_ROUTE.destination.label}
+            liveLat={liveLocation?.lat ?? DEFAULT_RURAL_ROUTE.pickup.lat}
+            liveLng={liveLocation?.lng ?? DEFAULT_RURAL_ROUTE.pickup.lng}
             driverMarkers={driverMarkers}
             routeCoordinates={routeQuote?.directions.coordinates}
-            distanceKm={routeQuote?.directions.distanceKm}
-            durationMin={routeQuote?.directions.durationMin}
+            distanceKm={routeQuote?.directions.distanceKm ?? DEFAULT_RURAL_ROUTE.approxKm}
+            durationMin={routeQuote?.directions.durationMin ?? 24}
             routeSource={routeQuote?.directions.source}
-            clusterName={routeQuote?.cluster.name}
+            clusterName={routeQuote?.cluster.name ?? 'Hoskote North Cluster'}
             pickTarget={pickTarget}
             onMapPick={(lat, lng) => void handleMapPick(lat, lng)}
           />
@@ -552,17 +615,17 @@ export default function RideHomeScreen() {
         {pickup && destination ? (
           <View className="mt-4 rounded-3xl border border-emerald-200 bg-white p-4">
             <View className="flex-row items-center justify-between">
-              <Text className="text-sm font-extrabold text-slate-900">
-                Available Drivers Now ({nearbyDrivers.length})
+              <Text className="text-sm font-extrabold text-[#111827]">
+                {t.availableDriversNow} ({driverMarkers.length})
               </Text>
               {routeQuote ? (
-                <Text className="text-[11px] font-bold text-emerald-700">
+                <Text className="text-[11px] font-bold text-[#0E7A5A]">
                   {routeQuote.cluster.name}
                 </Text>
               ) : null}
             </View>
             <Text className="mt-0.5 text-[11px] text-slate-500">
-              Drivers active in your location — tap Choose Ride above to select your ride & send to Driver Dashboard.
+              Drivers active near your location — tap {t.chooseDriverCta} above to book and dispatch.
             </Text>
 
             <View className="mt-3 gap-2">
@@ -598,9 +661,9 @@ export default function RideHomeScreen() {
 
         {/* Recent Rides */}
         <View className="mt-5 flex-row items-center justify-between">
-          <Text className="text-base font-extrabold text-slate-900">Your Booked Rides</Text>
+          <Text className="text-base font-extrabold text-[#111827]">{t.yourBookedRides}</Text>
           <Pressable onPress={() => router.push('/my-rides')}>
-            <Text className="text-xs font-bold text-blue-600">View all</Text>
+            <Text className="text-xs font-bold text-[#0E7A5A]">{t.viewAll}</Text>
           </Pressable>
         </View>
         <View className="mt-2 rounded-3xl border border-slate-200 bg-white px-4 py-1">

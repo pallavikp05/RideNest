@@ -35,11 +35,20 @@ export async function POST(request: Request) {
   const resolvedLat = validCoords ? lat : 12.9716;
   const resolvedLng = validCoords ? lng : 77.5946;
 
-  await upsertUser({
+  const existingUser = await upsertUser({
     id: auth.user.userId,
     email: auth.user.email,
     fullName: name,
   });
+  if (existingUser.role === 'rider') {
+    return Response.json(
+      {
+        error:
+          'Forbidden: Rider accounts cannot access Driver registration for safety. Sign out and register separately on the Driver Portal.',
+      },
+      { status: 403 }
+    );
+  }
   const user = await updateUserRole(auth.user.userId, 'driver');
 
   await localizeDemoDriversNear(resolvedLat, resolvedLng);

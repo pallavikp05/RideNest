@@ -36,6 +36,9 @@ type RideMapProps = {
   routeSource?: 'osm_osrm' | 'haversine_estimate';
   clusterName?: string;
   pickTarget?: 'pickup' | 'drop' | null;
+  movingDriverLat?: number;
+  movingDriverLng?: number;
+  movingDriverLabel?: string;
   onMapPick?: (lat: number, lng: number) => void;
 };
 
@@ -74,6 +77,9 @@ export function RideMap({
   routeSource,
   clusterName,
   pickTarget,
+  movingDriverLat,
+  movingDriverLng,
+  movingDriverLabel,
   onMapPick,
 }: RideMapProps) {
   const nativeMaps = tryLoadNativeMaps();
@@ -183,10 +189,30 @@ export function RideMap({
               pinColor="#F97316"
             />
           ) : null}
+          {movingDriverLat !== undefined && movingDriverLng !== undefined ? (
+            <Marker
+              coordinate={{ latitude: movingDriverLat, longitude: movingDriverLng }}
+              title="Live Driver"
+              description={movingDriverLabel ?? 'Driver en route'}
+              pinColor="#0E7A5A"
+            />
+          ) : null}
           {routeCoordinates.length > 1 ? (
             <Polyline
               coordinates={routeCoordinates}
-              strokeColor="#0286FF"
+              strokeColor="#2563EB"
+              strokeWidth={4}
+            />
+          ) : pickupLat !== undefined &&
+            pickupLng !== undefined &&
+            dropLat !== undefined &&
+            dropLng !== undefined ? (
+            <Polyline
+              coordinates={[
+                { latitude: pickupLat, longitude: pickupLng },
+                { latitude: dropLat, longitude: dropLng },
+              ]}
+              strokeColor="#2563EB"
               strokeWidth={4}
             />
           ) : null}

@@ -1,5 +1,5 @@
 import { useUser } from '@clerk/expo';
-import { router, useFocusEffect } from 'expo-router';
+import { Redirect, router, useFocusEffect } from 'expo-router';
 import { useCallback, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
@@ -32,9 +32,22 @@ export default function DriverScreen() {
     userRole,
     liveLocation,
     pendingDriverRegistration,
+    rideEarnings,
+    parcelEarnings,
+    sharedEarnings,
+    totalEarnings,
+    completedRideCount,
+    completedParcelCount,
+    completedSharedCount,
+    skippedTaskIds,
     setUserRole,
     setLiveLocation,
     setPendingDriverRegistration,
+    onCompleteRide,
+    onCompleteParcel,
+    onCompleteSharedReturn,
+    onSkipReturnTask,
+    syncDriverEarningsFromServer,
   } = useRideStore();
 
   const [driverLocationLabel, setDriverLocationLabel] = useState('Detecting location…');
@@ -53,6 +66,7 @@ export default function DriverScreen() {
   const [otpInputs, setOtpInputs] = useState<Record<string, string>>({});
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [statusNote, setStatusNote] = useState<string | null>(null);
+  const [showAdminEval, setShowAdminEval] = useState(false);
 
   const [vehicleType, setVehicleType] = useState<RideTierId>(
     pendingDriverRegistration?.vehicleType ?? 'auto'
@@ -72,7 +86,14 @@ export default function DriverScreen() {
         const token = await getToken();
         let resolvedLat = coords?.lat ?? driverLat;
         let resolvedLng = coords?.lng ?? driverLng;
-        let resolvedArea = coords?.area;
+        let resolvedArea =
+          coords?.area ??
+          (driverLocationLabel &&
+          !driverLocationLabel.startsWith('Detecting') &&
+          !driverLocationLabel.startsWith('Location denied') &&
+          !driverLocationLabel.startsWith('GPS unavailable')
+            ? driverLocationLabel
+            : undefined);
 
         if (resolvedLat === undefined || resolvedLng === undefined) {
           try {
@@ -127,21 +148,28 @@ export default function DriverScreen() {
           savePendingDriverDraft(null);
         }
 
-        const [meRes, demandRes, nearbyRes, requestsRes, tasksRes] = await Promise.all([
-          RideNestApi.getMe(token),
+        const meRes = await RideNestApi.getMe(token);
+        setUserRole(meRes.user.role);
+        if (meRes.user.role !== 'driver') {
+          setErrorMessage(
+            'For safety, only verified Driver accounts can access the Driver Dashboard.'
+          );
+          return;
+        }
+
+        const [demandRes, nearbyRes, requestsRes, tasksRes] = await Promise.all([
           RideNestApi.getDemandForecast(token, resolvedLat, resolvedLng, resolvedArea),
           RideNestApi.getNearbyDrivers(token, resolvedLat, resolvedLng, resolvedArea),
           RideNestApi.getDriverRequests(token, resolvedLat, resolvedLng),
           RideNestApi.getReturnTasks(token),
         ]);
-
-        setUserRole(meRes.user.role);
         setForecasts(demandRes.forecasts);
         setAllDrivers(nearbyRes.drivers);
         setActiveDriver(requestsRes.driver);
         setRequests(requestsRes.requests);
         setReturnData(tasksRes);
         setPersistenceMode(requestsRes.persistenceMode);
+        syncDriverEarningsFromServer(requestsRes.requests, tasksRes.tasks);
       } catch (err) {
         setErrorMessage(
           err instanceof Error ? err.message : 'Could not load driver dashboard.'
@@ -153,11 +181,13 @@ export default function DriverScreen() {
     [
       driverLat,
       driverLng,
+      driverLocationLabel,
       getToken,
       pendingDriverRegistration,
       setLiveLocation,
       setPendingDriverRegistration,
       setUserRole,
+      syncDriverEarningsFromServer,
       user,
     ]
   );
@@ -242,7 +272,11 @@ export default function DriverScreen() {
         }
         await RideNestApi.updateDriverRideStatus(token, rideId, 'in_progress', otp);
       } else {
+        const targetRide = requests.find((r) => r.id === rideId);
         await RideNestApi.updateDriverRideStatus(token, rideId, 'completed');
+        if (targetRide) {
+          onCompleteRide(targetRide.fareInr, rideId);
+        }
       }
       await loadDriverDashboard();
     } catch (err) {
@@ -252,15 +286,29 @@ export default function DriverScreen() {
     }
   };
 
-  const handleTaskAction = async (taskId: string, action: 'accept' | 'complete') => {
+  const handleTaskAction = async (
+    taskId: string,
+    action: 'accept' | 'complete' | 'skip'
+  ) => {
     setBusyId(taskId);
     setErrorMessage(null);
     try {
       const token = await getToken();
       if (action === 'accept') {
         await RideNestApi.acceptReturnTask(token, taskId);
+      } else if (action === 'skip') {
+        onSkipReturnTask(taskId);
+        await RideNestApi.skipReturnTask(token, taskId).catch(() => undefined);
       } else {
+        const targetTask = returnData?.tasks.find((t) => t.id === taskId);
         await RideNestApi.completeReturnTask(token, taskId);
+        if (targetTask) {
+          if (targetTask.taskType === 'parcel_delivery') {
+            onCompleteParcel(targetTask.earningInr, taskId);
+          } else {
+            onCompleteSharedReturn(targetTask.earningInr, taskId);
+          }
+        }
       }
       await loadDriverDashboard();
     } catch (err) {
@@ -308,20 +356,53 @@ export default function DriverScreen() {
   }, [selectedRide]);
 
   const topCluster = forecasts[0];
-  const earnings = returnData?.earningsSummary;
+  const allReturnTasks = useMemo(() => returnData?.tasks ?? [], [returnData?.tasks]);
+  const nonSkippedTasks = useMemo(
+    () =>
+      allReturnTasks.filter(
+        (t) => t.status !== 'skipped' && !skippedTaskIds.includes(t.id)
+      ),
+    [allReturnTasks, skippedTaskIds]
+  );
+  const returnPathEarnedInr = parcelEarnings + sharedEarnings;
+  const acceptedPendingInr = useMemo(
+    () =>
+      nonSkippedTasks
+        .filter(
+          (t) =>
+            t.status === 'accepted' ||
+            (t.taskType === 'shared_return_ride' && t.status === 'available')
+        )
+        .reduce((sum, t) => sum + t.earningInr, 0),
+    [nonSkippedTasks]
+  );
+  const emptyKmConverted = useMemo(
+    () =>
+      Number(
+        nonSkippedTasks
+          .filter((t) => t.status === 'completed')
+          .reduce((sum, t) => sum + t.distanceKm, 0)
+          .toFixed(1)
+      ),
+    [nonSkippedTasks]
+  );
+
+  if (userRole === 'rider') {
+    return <Redirect href="/(home)/home" />;
+  }
 
   return (
-    <SafeAreaView className="flex-1 bg-[#F5F7F2]">
+    <SafeAreaView className="flex-1" style={{ backgroundColor: '#F6F8F5' }}>
       <ScrollView
         contentContainerClassName="mx-auto w-full max-w-xl px-5 pb-12 pt-3"
         showsVerticalScrollIndicator={false}>
         {/* Independent Driver Portal Header */}
         <View className="flex-row items-center justify-between">
           <View>
-            <Text className="text-[11px] font-extrabold uppercase tracking-widest text-emerald-700">
+            <Text className="text-[11px] font-extrabold uppercase tracking-widest text-[#0E7A5A]">
               RideNest · Driver Portal
             </Text>
-            <Text className="mt-0.5 text-xl font-extrabold text-emerald-950">
+            <Text className="mt-0.5 text-xl font-extrabold text-[#111827]">
               Cluster Map & Ride Dispatch
             </Text>
           </View>
@@ -357,13 +438,6 @@ export default function DriverScreen() {
         {errorMessage ? (
           <View className="mt-3 rounded-2xl border border-rose-200 bg-rose-50 p-3.5">
             <Text className="text-xs font-semibold text-rose-700">{errorMessage}</Text>
-            {userRole === 'rider' ? (
-              <Pressable
-                onPress={() => void handleEnableAndRegisterDriver()}
-                className="mt-2 self-start rounded-xl bg-emerald-700 px-3 py-2">
-                <Text className="text-xs font-bold text-white">Enable Driver Access & Go Online</Text>
-              </Pressable>
-            ) : null}
           </View>
         ) : null}
 
@@ -471,7 +545,7 @@ export default function DriverScreen() {
                 Reposition Suggestion · Next 10–20 Min
               </Text>
               <Text className="mt-2 text-xl font-extrabold text-white">
-                {topCluster?.name ?? 'Local Central Hub'}
+                {topCluster?.name ?? 'Hoskote Central Hub'}
               </Text>
               <Text className="mt-1 text-xs text-emerald-100">
                 {topCluster?.recommendation}
@@ -542,10 +616,35 @@ export default function DriverScreen() {
                       <Text className="mt-1.5 text-xs font-semibold text-emerald-800">
                         Match factors: {ride.scoreExplanation}
                       </Text>
-                      <Text className="mt-1 text-[11px] font-bold uppercase text-slate-500">
-                        Status: {ride.rideStatus.replace('_', ' ')} · Payment: {ride.paymentStatus}
-                        {isSelected ? ' · SHOWN ON CLUSTER MAP' : ' · Tap to show on map'}
-                      </Text>
+
+                      {/* Ride Status + Payment Status Badge */}
+                      <View className="mt-2 flex-row flex-wrap items-center justify-between gap-2">
+                        {ride.rideStatus === 'completed' ? (
+                          <View className="flex-row items-center gap-1.5 rounded-full bg-emerald-100 px-3 py-1">
+                            <View className="h-2 w-2 rounded-full bg-[#0E7A5A]" />
+                            <Text className="text-[11px] font-extrabold uppercase text-[#0E7A5A]">
+                              STATUS: COMPLETED · PAYMENT: RECEIVED ₹{ride.fareInr}
+                            </Text>
+                          </View>
+                        ) : (
+                          <View className="flex-row items-center gap-1.5 rounded-full bg-amber-50 px-3 py-1">
+                            <View className="h-2 w-2 rounded-full bg-amber-500" />
+                            <Text className="text-[11px] font-extrabold uppercase text-amber-800">
+                              STATUS:{' '}
+                              {ride.rideStatus === 'in_progress' || ride.rideStatus === 'accepted'
+                                ? 'ONGOING'
+                                : ride.rideStatus.replace('_', ' ')}
+                              {' · '}PAYMENT:{' '}
+                              {ride.paymentStatus === 'paid'
+                                ? `RECEIVED ₹${ride.fareInr}`
+                                : 'PENDING'}
+                            </Text>
+                          </View>
+                        )}
+                        <Text className="text-[10px] font-bold uppercase text-slate-400">
+                          {isSelected ? 'SHOWN ON MAP' : 'Tap to preview'}
+                        </Text>
+                      </View>
 
                       {ride.rideStatus === 'requested' || ride.rideStatus === 'pooled' ? (
                         <Pressable
@@ -558,6 +657,16 @@ export default function DriverScreen() {
                         </Pressable>
                       ) : ride.rideStatus === 'accepted' ? (
                         <View className="mt-3 gap-2">
+                          {ride.startOtp ? (
+                            <View className="flex-row items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2">
+                              <Text className="text-[11px] font-bold text-[#0E7A5A]">
+                                Driver Trip Start OTP (Driver Screen Only)
+                              </Text>
+                              <Text className="text-sm font-extrabold tracking-widest text-[#111827]">
+                                {ride.startOtp}
+                              </Text>
+                            </View>
+                          ) : null}
                           <View className="flex-row items-center gap-2">
                             <TextInput
                               value={otpInputs[ride.id] ?? ''}
@@ -567,16 +676,17 @@ export default function DriverScreen() {
                                   [ride.id]: txt.replace(/\D/g, '').slice(0, 4),
                                 }))
                               }
-                              placeholder="Enter Rider 4-digit Start OTP"
+                              placeholder="Enter 4-digit Start OTP"
                               placeholderTextColor="#94A3B8"
                               keyboardType="number-pad"
                               maxLength={4}
-                              className="flex-1 rounded-xl border border-blue-200 bg-blue-50/50 px-3 py-2 text-sm font-extrabold tracking-widest text-slate-900"
+                              className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-extrabold tracking-widest text-[#111827]"
                             />
                             <Pressable
                               disabled={busyId === ride.id}
                               onPress={() => void handleRideAction(ride.id, 'in_progress')}
-                              className="items-center justify-center rounded-xl bg-blue-600 px-4 py-2.5">
+                              className="items-center justify-center rounded-xl px-4 py-2.5"
+                              style={{ backgroundColor: '#0E7A5A' }}>
                               <Text className="text-xs font-extrabold text-white">
                                 {busyId === ride.id ? 'Verifying…' : 'Verify OTP & Start'}
                               </Text>
@@ -600,104 +710,201 @@ export default function DriverScreen() {
             )}
 
             {/* Empty-mile Profit Converter */}
-            <Text className="mt-6 text-lg font-extrabold text-emerald-950">
+            <Text className="mt-6 text-lg font-extrabold text-[#111827]">
               Empty-Mile Profit Converter (Return Tasks)
             </Text>
             <Text className="mt-0.5 text-xs text-slate-600">
-              After completing a drop-off, eligible parcel delivery and shared return rides appear along that ride&apos;s return path. Only completed tasks count as earned income.
+              After completing a drop-off, eligible parcel delivery and shared return rides appear along that ride&apos;s return path as extra earnings on top of your ride fare.
             </Text>
 
             <View className="mt-2 gap-3">
-              {(returnData?.tasks ?? []).length === 0 ? (
+              {allReturnTasks.length === 0 ? (
                 <View className="rounded-2xl border border-emerald-100 bg-white p-4">
                   <Text className="text-xs text-slate-600">
                     Accept and complete a ride drop-off above to unlock eligible return-path tasks along that route.
                   </Text>
                 </View>
               ) : (
-                (returnData?.tasks ?? []).map((task) => (
-                  <View
-                    key={task.id}
-                    className="rounded-2xl border border-emerald-100 bg-white p-4">
-                    <View className="flex-row items-center justify-between">
-                      <Text className="text-sm font-extrabold text-emerald-950">
-                        {task.taskType === 'parcel_delivery'
-                          ? 'Parcel Delivery'
-                          : 'Shared Return Ride'}
+                allReturnTasks.map((task) => {
+                  const isSkipped =
+                    task.status === 'skipped' || skippedTaskIds.includes(task.id);
+                  const isParcel = task.taskType === 'parcel_delivery';
+                  return (
+                    <View
+                      key={task.id}
+                      className="rounded-2xl border border-slate-200 bg-white p-4">
+                      <View className="flex-row items-center justify-between gap-2">
+                        <Text className="text-sm font-extrabold text-[#111827]">
+                          {isParcel ? 'Parcel Delivery' : 'Shared Return Ride'}
+                        </Text>
+                        <Text className="text-sm font-extrabold text-[#0E7A5A]">
+                          +₹{task.earningInr}
+                        </Text>
+                      </View>
+                      <Text className="mt-1 text-xs text-slate-600">
+                        {task.originLabel} → {task.destinationLabel} · {task.distanceKm.toFixed(1)} km (
+                        {task.detourKm.toFixed(1)} km detour)
                       </Text>
-                      <Text className="text-sm font-extrabold text-emerald-700">
-                        +₹{task.earningInr}
-                      </Text>
-                    </View>
-                    <Text className="mt-1 text-xs text-slate-600">
-                      {task.originLabel} → {task.destinationLabel} · {task.distanceKm.toFixed(1)} km (
-                      {task.detourKm.toFixed(1)} km detour)
-                    </Text>
-                    <Text className="mt-1 text-xs text-emerald-800">{task.routeNote}</Text>
+                      <Text className="mt-1 text-xs text-[#0E7A5A]">{task.routeNote}</Text>
 
-                    {task.status === 'completed' ? (
-                      <Text className="mt-2 text-xs font-extrabold text-emerald-700">
-                        Completed · ₹{task.earningInr} earned
-                      </Text>
-                    ) : task.status === 'accepted' ? (
-                      <Pressable
-                        disabled={busyId === task.id}
-                        onPress={() => void handleTaskAction(task.id, 'complete')}
-                        className="mt-3 items-center rounded-xl bg-emerald-700 py-2.5">
-                        <Text className="text-xs font-extrabold text-white">
-                          Mark Task Completed (+₹{task.earningInr})
-                        </Text>
-                      </Pressable>
-                    ) : (
-                      <Pressable
-                        disabled={busyId === task.id}
-                        onPress={() => void handleTaskAction(task.id, 'accept')}
-                        className="mt-3 items-center rounded-xl border border-emerald-700 py-2.5">
-                        <Text className="text-xs font-extrabold text-emerald-800">
-                          Accept Return Task
-                        </Text>
-                      </Pressable>
-                    )}
-                  </View>
-                ))
+                      {isSkipped ? (
+                        <View className="mt-2.5 self-start rounded-full bg-slate-100 px-3 py-1">
+                          <Text className="text-[11px] font-bold text-slate-500">
+                            Skipped · Extra task declined
+                          </Text>
+                        </View>
+                      ) : task.status === 'completed' ? (
+                        <View className="mt-2.5 flex-row items-center justify-between">
+                          <Text className="text-xs font-extrabold text-[#0E7A5A]">
+                            Completed · ₹{task.earningInr} earned
+                          </Text>
+                          <View className="rounded-full bg-emerald-100 px-2.5 py-0.5">
+                            <Text className="text-[10px] font-extrabold uppercase text-[#0E7A5A]">
+                              RECEIVED
+                            </Text>
+                          </View>
+                        </View>
+                      ) : task.status === 'accepted' ? (
+                        <View className="mt-2.5 gap-2">
+                          <View className="self-start rounded-full bg-amber-100 px-2.5 py-0.5">
+                            <Text className="text-[10px] font-extrabold uppercase text-amber-800">
+                              Pending · Payment Pending
+                            </Text>
+                          </View>
+                          <View className="flex-row gap-2">
+                            <Pressable
+                              disabled={busyId === task.id}
+                              onPress={() => void handleTaskAction(task.id, 'complete')}
+                              className="flex-1 items-center rounded-xl py-2.5"
+                              style={{ backgroundColor: '#0E7A5A' }}>
+                              <Text className="text-xs font-extrabold text-white">
+                                Mark Task Completed (+₹{task.earningInr})
+                              </Text>
+                            </Pressable>
+                            <Pressable
+                              disabled={busyId === task.id}
+                              onPress={() => void handleTaskAction(task.id, 'skip')}
+                              className="items-center rounded-xl border border-slate-200 px-3.5 py-2.5">
+                              <Text className="text-xs font-bold text-slate-600">Skip</Text>
+                            </Pressable>
+                          </View>
+                        </View>
+                      ) : (
+                        <View className="mt-3 flex-row gap-2">
+                          <Pressable
+                            disabled={busyId === task.id}
+                            onPress={() => void handleTaskAction(task.id, 'accept')}
+                            className="flex-1 items-center rounded-xl border border-[#0E7A5A] py-2.5">
+                            <Text className="text-xs font-extrabold text-[#0E7A5A]">
+                              Accept Return Task
+                            </Text>
+                          </Pressable>
+                          <Pressable
+                            disabled={busyId === task.id}
+                            onPress={() => void handleTaskAction(task.id, 'skip')}
+                            className="items-center rounded-xl border border-slate-200 px-4 py-2.5">
+                            <Text className="text-xs font-bold text-slate-600">Skip</Text>
+                          </Pressable>
+                        </View>
+                      )}
+                    </View>
+                  );
+                })
               )}
             </View>
 
-            {/* Driver Earnings */}
-            <View className="mt-5 rounded-3xl border border-emerald-200 bg-white p-4">
-              <Text className="text-xs font-extrabold uppercase tracking-wider text-emerald-800">
-                Driver Return-Path Earnings Summary
+            {/* CARD 1: TOTAL EARNINGS TODAY */}
+            <View className="mt-5 rounded-2xl border border-emerald-200 bg-white p-4">
+              <Text className="text-xs font-extrabold uppercase tracking-wider text-[#0E7A5A]">
+                Total Earnings Today
+              </Text>
+              <Text className="mt-1 text-3xl font-extrabold text-[#111827]">
+                ₹{totalEarnings}
               </Text>
               <View className="mt-3 flex-row gap-2">
-                <View className="flex-1 rounded-2xl bg-emerald-50 p-3">
-                  <Text className="text-[11px] font-semibold text-emerald-800">Earned (Completed)</Text>
-                  <Text className="mt-1 text-lg font-extrabold text-emerald-950">
-                    ₹{earnings?.earnedInr ?? 0}
+                <View className="flex-1 rounded-xl bg-emerald-50 p-3">
+                  <Text className="text-[11px] font-semibold text-emerald-900">From Rides</Text>
+                  <Text className="mt-1 text-base font-extrabold text-[#111827]">
+                    ₹{rideEarnings}
+                  </Text>
+                  <Text className="text-[10px] font-semibold text-slate-500">
+                    {completedRideCount} {completedRideCount === 1 ? 'ride' : 'rides'}
                   </Text>
                 </View>
-                <View className="flex-1 rounded-2xl bg-slate-50 p-3">
-                  <Text className="text-[11px] font-semibold text-slate-600">Accepted Pending</Text>
-                  <Text className="mt-1 text-lg font-extrabold text-slate-900">
-                    ₹{earnings?.pendingInr ?? 0}
+                <View className="flex-1 rounded-xl bg-slate-50 p-3">
+                  <Text className="text-[11px] font-semibold text-slate-700">From Parcel</Text>
+                  <Text className="mt-1 text-base font-extrabold text-[#111827]">
+                    ₹{parcelEarnings}
+                  </Text>
+                  <Text className="text-[10px] font-semibold text-slate-500">
+                    {completedParcelCount} {completedParcelCount === 1 ? 'task' : 'tasks'}
                   </Text>
                 </View>
-                <View className="flex-1 rounded-2xl bg-blue-50 p-3">
-                  <Text className="text-[11px] font-semibold text-blue-700">Empty km Converted</Text>
-                  <Text className="mt-1 text-lg font-extrabold text-blue-900">
-                    {earnings?.emptyKmConverted ?? 0} km
+                <View className="flex-1 rounded-xl bg-slate-50 p-3">
+                  <Text className="text-[11px] font-semibold text-slate-700">From Shared Return</Text>
+                  <Text className="mt-1 text-base font-extrabold text-[#111827]">
+                    ₹{sharedEarnings}
+                  </Text>
+                  <Text className="text-[10px] font-semibold text-slate-500">
+                    {completedSharedCount} {completedSharedCount === 1 ? 'task' : 'tasks'}
                   </Text>
                 </View>
               </View>
-              <Text className="mt-2.5 text-[11px] text-slate-500">{earnings?.note}</Text>
             </View>
 
+            {/* CARD 2: RETURN-PATH EXTRA EARNINGS */}
+            <View className="mt-3 rounded-2xl border border-slate-200 bg-white p-4">
+              <Text className="text-xs font-extrabold uppercase tracking-wider text-slate-700">
+                Return-Path Extra Earnings
+              </Text>
+              <View className="mt-3 flex-row gap-2">
+                <View className="flex-1 rounded-xl bg-emerald-50 p-3">
+                  <Text className="text-[11px] font-semibold text-emerald-900">
+                    Earned (Completed)
+                  </Text>
+                  <Text className="mt-1 text-lg font-extrabold text-[#111827]">
+                    ₹{returnPathEarnedInr}
+                  </Text>
+                </View>
+                <View className="flex-1 rounded-xl bg-amber-50 p-3">
+                  <Text className="text-[11px] font-semibold text-amber-800">
+                    Accepted Pending
+                  </Text>
+                  <Text className="mt-1 text-lg font-extrabold text-[#111827]">
+                    ₹{acceptedPendingInr}
+                  </Text>
+                </View>
+                <View className="flex-1 rounded-xl bg-slate-50 p-3">
+                  <Text className="text-[11px] font-semibold text-slate-700">
+                    Empty km Converted
+                  </Text>
+                  <Text className="mt-1 text-lg font-extrabold text-[#111827]">
+                    {emptyKmConverted} km
+                  </Text>
+                </View>
+              </View>
+              <Text className="mt-2.5 text-[11px] leading-4 text-slate-600">
+                Return-path tasks are extra earnings on top of your ride fare. Your ride fare is already added to Total Earnings above.
+              </Text>
+            </View>
+
+            {/* Demo / Admin Evaluation Mode Only (Hidden by default from normal UI) */}
             <Pressable
-              onPress={() => router.push('/(home)/rural-demo')}
-              className="mt-4 items-center rounded-2xl border border-emerald-200 bg-white py-3.5">
-              <Text className="text-xs font-extrabold text-emerald-900">
-                Compare Nearest vs Cluster Paid km/trip →
+              onPress={() => setShowAdminEval((prev) => !prev)}
+              className="mt-4 items-center py-2">
+              <Text className="text-[11px] font-bold text-slate-500">
+                {showAdminEval ? 'Hide Demo/Admin Evaluation ▲' : 'Demo/Admin Mode Options ▼'}
               </Text>
             </Pressable>
+            {showAdminEval ? (
+              <Pressable
+                onPress={() => router.push('/(home)/rural-demo')}
+                className="mt-1 items-center rounded-xl border border-emerald-200 bg-white py-3">
+                <Text className="text-xs font-extrabold text-[#0E7A5A]">
+                  Demo/Admin: Nearest vs Cluster Evaluation →
+                </Text>
+              </Pressable>
+            ) : null}
           </>
         )}
       </ScrollView>

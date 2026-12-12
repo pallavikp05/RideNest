@@ -6,7 +6,7 @@ export async function POST(request: Request, params?: { id?: string }) {
   if (auth.response || !auth.user) return auth.response!;
 
   const user = await upsertUser(auth.user);
-  if (user.role !== 'driver' && user.role !== 'both') {
+  if (user.role !== 'driver') {
     return Response.json(
       { error: 'Forbidden: driver role is required to accept return tasks.' },
       { status: 403 }

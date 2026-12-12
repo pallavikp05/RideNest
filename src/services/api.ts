@@ -100,6 +100,7 @@ export type RouteEstimateOption = {
 
 export type DirectionsApiResponse = {
   directions: DirectionsResult;
+  advanceOnly?: boolean;
   cluster: {
     id: string;
     name: string;
@@ -125,6 +126,10 @@ export type DriverBoardRide = RideRecord & {
 export type ReturnTasksResponse = {
   tasks: ReturnTaskRecord[];
   earningsSummary: {
+    rideEarningsInr?: number;
+    parcelEarnedInr?: number;
+    sharedEarnedInr?: number;
+    totalEarningsInr?: number;
     earnedInr: number;
     pendingInr: number;
     potentialAvailableInr: number;
@@ -311,9 +316,17 @@ export const RideNestApi = {
       token,
     }),
 
-  cancelBooking: (token: string | null, bookingId: string) =>
+  cancelBooking: (token: string | null, bookingId: string, reason?: string) =>
     apiRequest<{ booking: RideRecord }>(`/api/bookings/${encodeURIComponent(bookingId)}/cancel`, {
       method: 'POST',
+      body: reason ? { reason } : {},
+      token,
+    }),
+
+  rateBooking: (token: string | null, bookingId: string, rating: number, comment?: string) =>
+    apiRequest<{ booking: RideRecord }>(`/api/bookings/${encodeURIComponent(bookingId)}/rate`, {
+      method: 'POST',
+      body: { rating, comment: comment ?? '' },
       token,
     }),
 
@@ -395,7 +408,13 @@ export const RideNestApi = {
     }),
 
   completeReturnTask: (token: string | null, taskId: string) =>
-    apiRequest(`/api/driver/return-tasks/${encodeURIComponent(taskId)}/complete`, {
+    apiRequest<{ task: ReturnTaskRecord }>(`/api/driver/return-tasks/${encodeURIComponent(taskId)}/complete`, {
+      method: 'POST',
+      token,
+    }),
+
+  skipReturnTask: (token: string | null, taskId: string) =>
+    apiRequest<{ task: ReturnTaskRecord }>(`/api/driver/return-tasks/${encodeURIComponent(taskId)}/skip`, {
       method: 'POST',
       token,
     }),

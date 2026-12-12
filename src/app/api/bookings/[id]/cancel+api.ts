@@ -1,10 +1,18 @@
 import { requireAuthenticatedUser } from '@/server/auth';
-import { getRideById, updateRideStatus } from '@/server/db';
+import { getRideById, updateRideStatus, upsertUser } from '@/server/db';
 import { canTransitionRideStatus } from '@/server/validation';
 
 export async function POST(request: Request, params?: { id?: string }) {
   const auth = await requireAuthenticatedUser(request);
   if (auth.response || !auth.user) return auth.response!;
+
+  const caller = await upsertUser(auth.user);
+  if (caller.role === 'driver') {
+    return Response.json(
+      { error: 'Forbidden: Driver accounts cannot cancel Rider bookings.' },
+      { status: 403 }
+    );
+  }
 
   const id = params?.id || new URL(request.url).pathname.split('/').slice(-2, -1)[0];
   if (!id) {
@@ -30,6 +38,18 @@ export async function POST(request: Request, params?: { id?: string }) {
     );
   }
 
-  const updated = await updateRideStatus(booking.id, 'cancelled');
-  return Response.json({ booking: updated });
+  let cancelReason: string | null = null;
+  try {
+    const body = (await request.json()) as { reason?: string };
+    if (typeof body?.reason === 'string' && body.reason.trim()) {
+      cancelReason = body.reason.trim().slice(0, 160);
+    }
+  } catch {
+    // Optional JSON body
+  }
+
+  const updated = await updateRideStatus(booking.id, 'cancelled', undefined, cancelReason);
+  return Response.json({
+    booking: updated ? { ...updated, startOtp: updated.startOtp ? '****' : null } : null,
+  });
 }

@@ -11,6 +11,7 @@ import {
 import { requireAuthenticatedUser } from '@/server/auth';
 import {
   createRide,
+  generateBookingId,
   getPersistenceMode,
   listAvailableDrivers,
   listOpenAdvanceRides,
@@ -35,10 +36,28 @@ export async function GET(request: Request) {
   const auth = await requireAuthenticatedUser(request);
   if (auth.response || !auth.user) return auth.response!;
 
-  await upsertUser(auth.user);
+  const caller = await upsertUser(auth.user);
+  if (caller.role === 'driver') {
+    return Response.json(
+      { error: 'Forbidden: Driver accounts cannot book Rider trips for safety.' },
+      { status: 403 }
+    );
+  }
+
+  const user = await upsertUser(auth.user);
+  if (user.role === 'driver') {
+    return Response.json(
+      { error: 'Forbidden: Driver accounts cannot access Rider bookings for safety.' },
+      { status: 403 }
+    );
+  }
   const rides = await listRidesForRider(auth.user.userId);
+  const maskedRides = rides.map((r) => ({
+    ...r,
+    startOtp: r.startOtp ? '****' : null,
+  }));
   return Response.json({
-    rides,
+    rides: maskedRides,
     persistenceMode: getPersistenceMode(),
   });
 }
@@ -46,6 +65,14 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const auth = await requireAuthenticatedUser(request);
   if (auth.response || !auth.user) return auth.response!;
+
+  const caller = await upsertUser(auth.user);
+  if (caller.role === 'driver') {
+    return Response.json(
+      { error: 'Forbidden: Driver accounts cannot book Rider trips for safety.' },
+      { status: 403 }
+    );
+  }
 
   let body: Record<string, unknown>;
   try {
@@ -111,11 +138,20 @@ export async function POST(request: Request) {
 
   const resolvedPaymentMethod: PaymentMethod = isValidPaymentMethod(paymentMethod)
     ? paymentMethod
-    : 'stripe';
+    : 'cash';
 
   await upsertUser(auth.user);
 
   const directions = await computeDirections(pickupLat, pickupLng, dropLat, dropLng);
+  if (directions.distanceKm > 50 && bookingType === 'instant') {
+    return Response.json(
+      {
+        error:
+          'Routes over 50 km require Advance Booking (2–24 hours). Instant booking is disabled for trips over 50 km.',
+      },
+      { status: 400 }
+    );
+  }
   const geo = inferClusterAndCorridor(
     pickupLat,
     pickupLng,
@@ -195,9 +231,10 @@ export async function POST(request: Request) {
   const topDriver = rankedDrivers[0] ?? null;
 
   const newRide: RideRecord = {
-    id: `rn_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    id: generateBookingId(),
     riderUserId: auth.user.userId,
     driverId: topDriver?.driver.id ?? null,
+    driverPhone: topDriver?.driver.phone ?? '+91 98450 11223',
     clusterId: geo.clusterId,
     corridor: geo.corridor,
     direction: geo.direction,
@@ -233,7 +270,7 @@ export async function POST(request: Request) {
 
   return Response.json(
     {
-      booking: created,
+      booking: { ...created, startOtp: created.startOtp ? '****' : null },
       topDriverMatch: topDriver,
       rankedDrivers: rankedDrivers.slice(0, 3),
       persistenceMode: getPersistenceMode(),

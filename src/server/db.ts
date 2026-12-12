@@ -1,6 +1,12 @@
 import { neon } from '@neondatabase/serverless';
 
-import type { PaymentMethod, RideTierId } from '@/constants/rides';
+import {
+  calculateParcelFareInr,
+  calculateServerFareInr,
+  calculateSharedReturnFareInr,
+  type PaymentMethod,
+  type RideTierId,
+} from '@/constants/rides';
 import {
   haversineKm,
   SEED_DRIVER_OFFSETS,
@@ -38,6 +44,7 @@ export type RideRecord = {
   riderUserId: string;
   driverId: string | null;
   driverName?: string;
+  driverPhone?: string;
   vehicleNumber?: string;
   clusterId: string;
   corridor: string;
@@ -65,6 +72,9 @@ export type RideRecord = {
   paymentStatus: PaymentStatus;
   rideStatus: RideStatus;
   startOtp?: string | null;
+  cancelReason?: string | null;
+  rating?: number | null;
+  ratingComment?: string | null;
   matchScore: number;
   matchExplanation: string;
   createdAt: string;
@@ -82,7 +92,7 @@ export type ReturnTaskRecord = {
   detourKm: number;
   earningInr: number;
   routeNote: string;
-  status: 'available' | 'accepted' | 'completed';
+  status: 'available' | 'accepted' | 'completed' | 'skipped';
   acceptedAt: string | null;
   completedAt: string | null;
 };
@@ -137,37 +147,37 @@ function createInitialDevStore(): DevMemoryStore {
       name: 'Ramesh Kumar',
       phone: '+91 98450 11223',
       vehicleType: 'auto',
-      vehicleNumber: 'KA 05 RN 4821',
+      vehicleNumber: 'KA 13 RN 4821',
       seatCapacity: 3,
       currentClusterId: 'central-zone',
-      currentLat: 12.9716,
-      currentLng: 77.5946,
+      currentLat: 13.0072,
+      currentLng: 76.0962,
       isAvailable: true,
       likelyEmptyReturn: true,
     },
     {
-      id: 'drv_arjun',
-      name: 'Arjun Gowda',
+      id: 'drv_priya',
+      name: 'Priya S',
       phone: '+91 98450 22334',
       vehicleType: 'bike',
-      vehicleNumber: 'KA 05 RN 1184',
+      vehicleNumber: 'KA 13 RN 2194',
       seatCapacity: 1,
       currentClusterId: 'north-zone',
-      currentLat: 13.025,
-      currentLng: 77.592,
+      currentLat: 13.0125,
+      currentLng: 76.0918,
       isAvailable: true,
       likelyEmptyReturn: false,
     },
     {
-      id: 'drv_suresh',
-      name: 'Suresh Babu',
+      id: 'drv_anil',
+      name: 'Anil Gowda',
       phone: '+91 98450 33445',
       vehicleType: 'car',
-      vehicleNumber: 'KA 05 RN 9042',
+      vehicleNumber: 'KA 13 RN 6042',
       seatCapacity: 4,
       currentClusterId: 'south-zone',
-      currentLat: 12.9352,
-      currentLng: 77.6245,
+      currentLat: 13.0015,
+      currentLng: 76.1012,
       isAvailable: true,
       likelyEmptyReturn: true,
     },
@@ -175,12 +185,12 @@ function createInitialDevStore(): DevMemoryStore {
       id: 'drv_karthik',
       name: 'Karthik N.',
       phone: '+91 98450 44556',
-      vehicleType: 'xl',
-      vehicleNumber: 'KA 05 RN 7710',
-      seatCapacity: 6,
+      vehicleType: 'car',
+      vehicleNumber: 'KA 13 RN 7710',
+      seatCapacity: 4,
       currentClusterId: 'central-zone',
-      currentLat: 12.961,
-      currentLng: 77.638,
+      currentLat: 13.009,
+      currentLng: 76.1045,
       isAvailable: true,
       likelyEmptyReturn: true,
     },
@@ -198,6 +208,15 @@ function getDevStore(): DevMemoryStore {
     globalStoreHost.__rideNestDevStore = createInitialDevStore();
   }
   return globalStoreHost.__rideNestDevStore;
+}
+
+const BOOKING_COUNTER_BASE = 1042;
+let bookingSequence = 0;
+
+export function generateBookingId(): string {
+  const num = BOOKING_COUNTER_BASE + bookingSequence;
+  bookingSequence += 1;
+  return `TRIP-RN-2026-${num}`;
 }
 
 export function getDatabaseUrl(): string | null {
@@ -244,6 +263,10 @@ async function getNeonSql() {
     await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS location_lat DOUBLE PRECISION`;
     await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS location_lng DOUBLE PRECISION`;
     await sql`ALTER TABLE rides ADD COLUMN IF NOT EXISTS start_otp TEXT`;
+    await sql`ALTER TABLE rides ADD COLUMN IF NOT EXISTS driver_phone TEXT NOT NULL DEFAULT ''`;
+    await sql`ALTER TABLE rides ADD COLUMN IF NOT EXISTS cancel_reason TEXT`;
+    await sql`ALTER TABLE rides ADD COLUMN IF NOT EXISTS rating INTEGER`;
+    await sql`ALTER TABLE rides ADD COLUMN IF NOT EXISTS rating_comment TEXT`;
     await sql`
       CREATE TABLE IF NOT EXISTS village_clusters (
         id TEXT PRIMARY KEY,
@@ -303,6 +326,10 @@ async function getNeonSql() {
         payment_status TEXT NOT NULL DEFAULT 'unpaid' CHECK (payment_status IN ('unpaid', 'pending', 'paid', 'failed')),
         ride_status TEXT NOT NULL DEFAULT 'requested' CHECK (ride_status IN ('requested', 'pooled', 'accepted', 'in_progress', 'completed', 'cancelled')),
         start_otp TEXT,
+        driver_phone TEXT NOT NULL DEFAULT '',
+        cancel_reason TEXT,
+        rating INTEGER,
+        rating_comment TEXT,
         match_score INTEGER NOT NULL DEFAULT 0,
         match_explanation TEXT NOT NULL DEFAULT '',
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -337,7 +364,7 @@ async function getNeonSql() {
         detour_km NUMERIC(8, 2) NOT NULL,
         earning_inr INTEGER NOT NULL CHECK (earning_inr > 0),
         route_note TEXT NOT NULL,
-        status TEXT NOT NULL DEFAULT 'available' CHECK (status IN ('available', 'accepted', 'completed')),
+        status TEXT NOT NULL DEFAULT 'available' CHECK (status IN ('available', 'accepted', 'completed', 'skipped')),
         accepted_at TIMESTAMPTZ,
         completed_at TIMESTAMPTZ
       )
@@ -347,7 +374,7 @@ async function getNeonSql() {
       await sql`
         INSERT INTO village_clusters (id, name, villages, center_lat, center_lng, market_days, corridors)
         VALUES (${cluster.id}, ${cluster.name}, ${[...cluster.villages]}, ${cluster.centerLat}, ${cluster.centerLng}, ${[...cluster.marketDays]}, ${[...cluster.corridors]})
-        ON CONFLICT (id) DO NOTHING
+        ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name
       `;
     }
 
@@ -363,7 +390,12 @@ async function getNeonSql() {
       await sql`
         INSERT INTO drivers (id, name, phone, vehicle_type, vehicle_number, seat_capacity, current_cluster_id, current_lat, current_lng, is_available, likely_empty_return)
         VALUES (${d.id}, ${d.name}, ${d.phone}, ${d.vehicleType}, ${d.vehicleNumber}, ${d.seatCapacity}, ${d.currentClusterId}, ${d.currentLat}, ${d.currentLng}, ${d.isAvailable}, ${d.likelyEmptyReturn})
-        ON CONFLICT (id) DO NOTHING
+        ON CONFLICT (id) DO UPDATE SET
+          name = EXCLUDED.name,
+          phone = EXCLUDED.phone,
+          vehicle_type = EXCLUDED.vehicle_type,
+          vehicle_number = EXCLUDED.vehicle_number,
+          seat_capacity = EXCLUDED.seat_capacity
       `;
     }
     for (const t of seed.returnTasks) {
@@ -386,6 +418,7 @@ function mapRideRow(row: Record<string, unknown>): RideRecord {
     riderUserId: String(row.rider_user_id),
     driverId: row.driver_id ? String(row.driver_id) : null,
     driverName: row.driver_name ? String(row.driver_name) : undefined,
+    driverPhone: row.driver_phone ? String(row.driver_phone) : undefined,
     vehicleNumber: row.vehicle_number ? String(row.vehicle_number) : undefined,
     clusterId: String(row.cluster_id),
     corridor: String(row.corridor),
@@ -413,6 +446,9 @@ function mapRideRow(row: Record<string, unknown>): RideRecord {
     paymentStatus: row.payment_status as PaymentStatus,
     rideStatus: row.ride_status as RideStatus,
     startOtp: row.start_otp ? String(row.start_otp) : null,
+    cancelReason: row.cancel_reason ? String(row.cancel_reason) : null,
+    rating: row.rating !== null && row.rating !== undefined ? Number(row.rating) : null,
+    ratingComment: row.rating_comment ? String(row.rating_comment) : null,
     matchScore: Number(row.match_score ?? 0),
     matchExplanation: String(row.match_explanation ?? ''),
     createdAt: new Date(String(row.created_at)).toISOString(),
@@ -479,7 +515,7 @@ export async function upsertUser(input: {
   if (sql) {
     const rows = (await sql`
       INSERT INTO users (id, email, full_name, role)
-      VALUES (${input.id}, ${input.email}, ${input.fullName}, 'both')
+      VALUES (${input.id}, ${input.email}, ${input.fullName}, 'rider')
       ON CONFLICT (id) DO UPDATE SET
         email = COALESCE(NULLIF(EXCLUDED.email, ''), users.email),
         full_name = CASE
@@ -509,7 +545,7 @@ export async function upsertUser(input: {
         id: input.id,
         email: input.email,
         fullName: input.fullName,
-        role: 'both',
+        role: 'rider',
         phone: '',
         locationLabel: '',
         address: '',
@@ -621,20 +657,168 @@ export async function listAvailableDrivers(): Promise<DriverProfile[]> {
   return getDevStore().drivers.filter((d) => d.isAvailable);
 }
 
+const SEEDED_HISTORY_IDS = new Set([
+  'TRIP-RN-2026-1039',
+  'TRIP-RN-2026-1038',
+  'TRIP-RN-2026-1035',
+]);
+
+function buildSampleHistoryForRider(riderUserId: string): RideRecord[] {
+  const now = Date.now();
+  return [
+    {
+      id: 'TRIP-RN-2026-1039',
+      riderUserId,
+      driverId: 'drv_ramesh',
+      driverName: 'Ramesh Kumar',
+      driverPhone: '+91 98450 11223',
+      vehicleNumber: 'KA 13 RN 4821',
+      clusterId: 'central-zone',
+      corridor: 'Hassan - Mosale',
+      direction: 'south',
+      pickupLabel: 'Hassan Town Bus Stand',
+      pickupLat: 13.0072,
+      pickupLng: 76.0962,
+      dropLabel: 'Mosale Hosahalli',
+      dropLat: 12.9278,
+      dropLng: 76.1665,
+      distanceKm: 12.4,
+      durationMin: 24,
+      routePolyline: '',
+      routeSource: 'osm_osrm',
+      rideTier: 'auto',
+      seatsRequested: 1,
+      bookingType: 'instant',
+      scheduledFor: new Date(now - 2 * 86400000).toISOString(),
+      hoursAhead: null,
+      isPooled: false,
+      poolGroupId: null,
+      poolingExplanation: '',
+      fareInr: calculateServerFareInr('auto', 12.4),
+      paymentMethod: 'cash',
+      paymentStatus: 'paid',
+      rideStatus: 'completed',
+      startOtp: '4821',
+      cancelReason: null,
+      rating: 5,
+      ratingComment: 'On-time pickup near Hassan Bus Stand.',
+      matchScore: 91,
+      matchExplanation: 'Best cluster & return-path fit.',
+      createdAt: new Date(now - 2 * 86400000).toISOString(),
+    },
+    {
+      id: 'TRIP-RN-2026-1038',
+      riderUserId,
+      driverId: 'drv_anil',
+      driverName: 'Anil Gowda',
+      driverPhone: '+91 98450 33445',
+      vehicleNumber: 'KA 13 RN 6042',
+      clusterId: 'south-zone',
+      corridor: 'Hassan - Gorur',
+      direction: 'south',
+      pickupLabel: 'Hassan Railway Station',
+      pickupLat: 13.0012,
+      pickupLng: 76.1055,
+      dropLabel: 'Gorur Reservoir Gate',
+      dropLat: 12.8205,
+      dropLng: 76.0602,
+      distanceKm: 14.2,
+      durationMin: 28,
+      routePolyline: '',
+      routeSource: 'osm_osrm',
+      rideTier: 'car',
+      seatsRequested: 1,
+      bookingType: 'advance',
+      scheduledFor: new Date(now - 5 * 86400000).toISOString(),
+      hoursAhead: 4,
+      isPooled: true,
+      poolGroupId: 'pool_hist_1038',
+      poolingExplanation: 'Shared corridor toward Gorur.',
+      fareInr: calculateServerFareInr('car', 14.2),
+      paymentMethod: 'cash',
+      paymentStatus: 'paid',
+      rideStatus: 'completed',
+      startOtp: '6042',
+      cancelReason: null,
+      rating: 4,
+      ratingComment: 'Clean car and smooth ride.',
+      matchScore: 88,
+      matchExplanation: 'Aligned south cluster return.',
+      createdAt: new Date(now - 5 * 86400000).toISOString(),
+    },
+    {
+      id: 'TRIP-RN-2026-1035',
+      riderUserId,
+      driverId: 'drv_priya',
+      driverName: 'Priya S',
+      driverPhone: '+91 98450 22334',
+      vehicleNumber: 'KA 13 RN 2194',
+      clusterId: 'north-zone',
+      corridor: 'Alur - Hassan',
+      direction: 'east',
+      pickupLabel: 'Alur Main Circle',
+      pickupLat: 12.9772,
+      pickupLng: 75.9935,
+      dropLabel: 'Hassan APMC Market',
+      dropLat: 13.0091,
+      dropLng: 76.0882,
+      distanceKm: 9.5,
+      durationMin: 19,
+      routePolyline: '',
+      routeSource: 'osm_osrm',
+      rideTier: 'bike',
+      seatsRequested: 1,
+      bookingType: 'instant',
+      scheduledFor: new Date(now - 9 * 86400000).toISOString(),
+      hoursAhead: null,
+      isPooled: false,
+      poolGroupId: null,
+      poolingExplanation: '',
+      fareInr: calculateServerFareInr('bike', 9.5),
+      paymentMethod: 'cash',
+      paymentStatus: 'unpaid',
+      rideStatus: 'cancelled',
+      startOtp: '2194',
+      cancelReason: 'Change of plans',
+      rating: null,
+      ratingComment: null,
+      matchScore: 84,
+      matchExplanation: 'Nearest bike along north cluster.',
+      createdAt: new Date(now - 9 * 86400000).toISOString(),
+    },
+  ];
+}
+
 export async function listRidesForRider(riderUserId: string): Promise<RideRecord[]> {
   const sql = await getNeonSql();
   if (sql) {
     const rows = (await sql`
-      SELECT r.*, d.name AS driver_name, d.vehicle_number
+      SELECT r.*, d.name AS driver_name, d.vehicle_number, COALESCE(NULLIF(r.driver_phone, ''), d.phone) AS driver_phone
       FROM rides r
       LEFT JOIN drivers d ON d.id = r.driver_id
       WHERE r.rider_user_id = ${riderUserId}
       ORDER BY r.created_at DESC
     `) as Record<string, unknown>[];
-    return rows.map(mapRideRow);
+    const mapped = rows.map(mapRideRow);
+    if (mapped.length >= 3) return mapped;
+    const samples = buildSampleHistoryForRider(riderUserId).filter(
+      (s) => !mapped.some((m) => m.id === s.id)
+    );
+    return [...mapped, ...samples].sort(
+      (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)
+    );
   }
 
   const store = getDevStore();
+  const riderRides = store.rides.filter((r) => r.riderUserId === riderUserId);
+  if (riderRides.length < 3) {
+    const samples = buildSampleHistoryForRider(riderUserId);
+    for (const sample of samples) {
+      if (!riderRides.some((r) => r.id === sample.id) && !store.rides.some((r) => r.id === sample.id)) {
+        store.rides.push(sample);
+      }
+    }
+  }
   return store.rides
     .filter((r) => r.riderUserId === riderUserId)
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
@@ -683,7 +867,7 @@ export async function getRideById(id: string): Promise<RideRecord | null> {
   const sql = await getNeonSql();
   if (sql) {
     const rows = (await sql`
-      SELECT r.*, d.name AS driver_name, d.vehicle_number
+      SELECT r.*, d.name AS driver_name, d.vehicle_number, COALESCE(NULLIF(r.driver_phone, ''), d.phone) AS driver_phone
       FROM rides r
       LEFT JOIN drivers d ON d.id = r.driver_id
       WHERE r.id = ${id}
@@ -705,7 +889,8 @@ export async function createRide(ride: RideRecord): Promise<RideRecord> {
         distance_km, duration_min, route_polyline, route_source,
         ride_tier, seats_requested, booking_type, scheduled_for, hours_ahead,
         is_pooled, pool_group_id, pooling_explanation, fare_inr,
-        payment_method, payment_status, ride_status, start_otp, match_score, match_explanation
+        payment_method, payment_status, ride_status, start_otp, driver_phone,
+        match_score, match_explanation
       )
       VALUES (
         ${ride.id}, ${ride.riderUserId}, ${ride.driverId}, ${ride.clusterId}, ${ride.corridor}, ${ride.direction},
@@ -713,7 +898,8 @@ export async function createRide(ride: RideRecord): Promise<RideRecord> {
         ${ride.distanceKm}, ${ride.durationMin}, ${ride.routePolyline}, ${ride.routeSource},
         ${ride.rideTier}, ${ride.seatsRequested}, ${ride.bookingType}, ${ride.scheduledFor}, ${ride.hoursAhead},
         ${ride.isPooled}, ${ride.poolGroupId}, ${ride.poolingExplanation}, ${ride.fareInr},
-        ${ride.paymentMethod}, ${ride.paymentStatus}, ${ride.rideStatus}, ${ride.startOtp ?? null}, ${ride.matchScore}, ${ride.matchExplanation}
+        ${ride.paymentMethod}, ${ride.paymentStatus}, ${ride.rideStatus}, ${ride.startOtp ?? null}, ${ride.driverPhone ?? ''},
+        ${ride.matchScore}, ${ride.matchExplanation}
       )
     `;
     const created = await getRideById(ride.id);
@@ -725,8 +911,9 @@ export async function createRide(ride: RideRecord): Promise<RideRecord> {
   const driver = ride.driverId ? store.drivers.find((d) => d.id === ride.driverId) : undefined;
   const fullRide: RideRecord = {
     ...ride,
-    driverName: driver?.name,
-    vehicleNumber: driver?.vehicleNumber,
+    driverName: driver?.name ?? ride.driverName,
+    driverPhone: driver?.phone ?? ride.driverPhone,
+    vehicleNumber: driver?.vehicleNumber ?? ride.vehicleNumber,
   };
   store.rides.unshift(fullRide);
   return fullRide;
@@ -770,7 +957,7 @@ export async function ensureReturnTasksForCompletedRide(ride: RideRecord): Promi
     destinationLabel: ride.pickupLabel,
     distanceKm: returnDist,
     detourKm: 0.6,
-    earningInr: Math.max(80, Math.round(returnDist * 18)),
+    earningInr: calculateParcelFareInr(returnDist),
     routeNote: `Return parcel along ${ride.dropLabel} → ${ride.pickupLabel} (${ride.corridor})`,
     status: 'available',
     acceptedAt: null,
@@ -786,7 +973,7 @@ export async function ensureReturnTasksForCompletedRide(ride: RideRecord): Promi
     destinationLabel: ride.pickupLabel,
     distanceKm: Number(ride.distanceKm.toFixed(1)),
     detourKm: 0.9,
-    earningInr: Math.max(110, Math.round(ride.fareInr * 0.75)),
+    earningInr: calculateSharedReturnFareInr(ride.distanceKm),
     routeNote: `Return passenger request along ${ride.corridor} · avoids empty return`,
     status: 'available',
     acceptedAt: null,
@@ -811,14 +998,17 @@ export async function ensureReturnTasksForCompletedRide(ride: RideRecord): Promi
 export async function updateRideStatus(
   rideId: string,
   rideStatus: RideStatus,
-  driverId?: string | null
+  driverId?: string | null,
+  cancelReason?: string | null
 ): Promise<RideRecord | null> {
   const sql = await getNeonSql();
   if (sql) {
     await sql`
       UPDATE rides
       SET ride_status = ${rideStatus},
+          payment_status = CASE WHEN ${rideStatus} = 'completed' THEN 'paid' ELSE payment_status END,
           driver_id = COALESCE(${driverId ?? null}, driver_id),
+          cancel_reason = COALESCE(${cancelReason ?? null}, cancel_reason),
           updated_at = NOW()
       WHERE id = ${rideId}
     `;
@@ -833,15 +1023,51 @@ export async function updateRideStatus(
   const ride = store.rides.find((r) => r.id === rideId);
   if (!ride) return null;
   ride.rideStatus = rideStatus;
+  if (rideStatus === 'completed') {
+    ride.paymentStatus = 'paid';
+  }
+  if (cancelReason !== undefined) {
+    ride.cancelReason = cancelReason;
+  }
   if (driverId) {
     ride.driverId = driverId;
     const driver = store.drivers.find((d) => d.id === driverId);
     ride.driverName = driver?.name;
+    ride.driverPhone = driver?.phone;
     ride.vehicleNumber = driver?.vehicleNumber;
   }
   if (rideStatus === 'completed') {
     await ensureReturnTasksForCompletedRide(ride);
   }
+  return ride;
+}
+
+export async function rateRide(params: {
+  rideId: string;
+  riderUserId: string;
+  rating: number;
+  comment?: string;
+}): Promise<RideRecord | null> {
+  const cleanComment = params.comment?.trim() || null;
+  const sql = await getNeonSql();
+  if (sql) {
+    await sql`
+      UPDATE rides
+      SET rating = ${params.rating},
+          rating_comment = ${cleanComment},
+          updated_at = NOW()
+      WHERE id = ${params.rideId} AND rider_user_id = ${params.riderUserId}
+    `;
+    return getRideById(params.rideId);
+  }
+
+  const store = getDevStore();
+  const ride = store.rides.find(
+    (r) => r.id === params.rideId && r.riderUserId === params.riderUserId
+  );
+  if (!ride) return null;
+  ride.rating = params.rating;
+  ride.ratingComment = cleanComment;
   return ride;
 }
 
@@ -953,10 +1179,11 @@ export async function listDriverRideBoard(): Promise<RideRecord[]> {
   const sql = await getNeonSql();
   if (sql) {
     const rows = (await sql`
-      SELECT r.*, d.name AS driver_name, d.vehicle_number
+      SELECT r.*, d.name AS driver_name, d.vehicle_number, COALESCE(NULLIF(r.driver_phone, ''), d.phone) AS driver_phone
       FROM rides r
       LEFT JOIN drivers d ON d.id = r.driver_id
       WHERE r.ride_status IN ('requested', 'pooled', 'accepted', 'in_progress', 'completed')
+        AND r.id NOT IN ('TRIP-RN-2026-1039', 'TRIP-RN-2026-1038', 'TRIP-RN-2026-1035')
       ORDER BY r.created_at DESC
       LIMIT 30
     `) as Record<string, unknown>[];
@@ -964,7 +1191,7 @@ export async function listDriverRideBoard(): Promise<RideRecord[]> {
   }
 
   return getDevStore().rides
-    .filter((r) => r.rideStatus !== 'cancelled')
+    .filter((r) => r.rideStatus !== 'cancelled' && !SEEDED_HISTORY_IDS.has(r.id))
     .slice(0, 30);
 }
 
@@ -978,7 +1205,7 @@ export async function localizeDemoDriversNear(lat: number, lng: number): Promise
   if (sql) {
     const rows = (await sql`
       SELECT id, current_lat, current_lng FROM drivers
-      WHERE id IN ('drv_ramesh', 'drv_arjun', 'drv_suresh', 'drv_karthik')
+      WHERE id IN ('drv_ramesh', 'drv_priya', 'drv_anil', 'drv_karthik')
     `) as Record<string, unknown>[];
     for (const row of rows) {
       const id = String(row.id);

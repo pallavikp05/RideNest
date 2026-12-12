@@ -7,22 +7,26 @@ export type RideOption = {
   eta: string;
   baseFareInr: number;
   perKmInr: number;
-  perMinInr: number;
   capacity: number;
   seats: string;
   mark: string;
   icon: string;
 };
 
+/**
+ * Unified RideNest rural pricing formula:
+ * - Bike: Base ₹40 + ₹12/km
+ * - Auto: Base ₹50 + ₹14/km
+ * - Car:  Base ₹80 + ₹16/km
+ */
 export const RIDE_OPTIONS: readonly RideOption[] = [
   {
     id: 'bike',
     name: 'Bike',
-    subtitle: 'Quick solo hops across village roads',
+    subtitle: 'Base ₹40 + ₹12/km · Quick rural hops',
     eta: '4 min',
-    baseFareInr: 20,
-    perKmInr: 7,
-    perMinInr: 1,
+    baseFareInr: 40,
+    perKmInr: 12,
     capacity: 1,
     seats: '1 seat',
     mark: 'B',
@@ -31,11 +35,10 @@ export const RIDE_OPTIONS: readonly RideOption[] = [
   {
     id: 'auto',
     name: 'Auto',
-    subtitle: 'Everyday rural rides & market trips',
+    subtitle: 'Base ₹50 + ₹14/km · Everyday market trips',
     eta: '6 min',
-    baseFareInr: 35,
-    perKmInr: 11,
-    perMinInr: 1.5,
+    baseFareInr: 50,
+    perKmInr: 14,
     capacity: 3,
     seats: '1–3 seats',
     mark: 'A',
@@ -44,28 +47,14 @@ export const RIDE_OPTIONS: readonly RideOption[] = [
   {
     id: 'car',
     name: 'Car',
-    subtitle: 'Comfortable sedan · advance pool eligible',
+    subtitle: 'Base ₹80 + ₹16/km · Comfort & shared pools',
     eta: '8 min',
-    baseFareInr: 55,
-    perKmInr: 15,
-    perMinInr: 2,
+    baseFareInr: 80,
+    perKmInr: 16,
     capacity: 4,
     seats: '1–4 seats',
     mark: 'C',
     icon: '🚗',
-  },
-  {
-    id: 'xl',
-    name: 'Nest XL',
-    subtitle: '6-seater van for families & shared pools',
-    eta: '10 min',
-    baseFareInr: 75,
-    perKmInr: 19,
-    perMinInr: 2.5,
-    capacity: 6,
-    seats: '1–6 seats',
-    mark: 'X',
-    icon: '🚐',
   },
 ] as const;
 
@@ -76,20 +65,28 @@ export function getRideOption(id: string | undefined): RideOption | undefined {
 }
 
 /**
- * Deterministic server-authoritative fare calculation in INR.
+ * Single deterministic RideNest fare formula in INR:
+ * Base + (distanceKm * perKmRate).
  * Pooling never increases the rider's fare.
  */
 export function calculateServerFareInr(
   tierId: RideTierId,
   distanceKm: number,
-  durationMin: number
+  _durationMin?: number
 ): number {
   const option = getRideOption(tierId) ?? RIDE_OPTIONS[1];
   const safeDistance = Math.max(1, distanceKm);
-  const safeDuration = Math.max(3, durationMin);
-  return Math.round(
-    option.baseFareInr + safeDistance * option.perKmInr + safeDuration * option.perMinInr
-  );
+  return Math.round(option.baseFareInr + safeDistance * option.perKmInr);
+}
+
+/** Parcel task fare = 60% of Auto fare for same distance. */
+export function calculateParcelFareInr(distanceKm: number): number {
+  return Math.round(calculateServerFareInr('auto', distanceKm) * 0.6);
+}
+
+/** Shared return ride fare = 50% of Auto fare for same distance. */
+export function calculateSharedReturnFareInr(distanceKm: number): number {
+  return Math.round(calculateServerFareInr('auto', distanceKm) * 0.5);
 }
 
 export function formatInr(amount: number): string {

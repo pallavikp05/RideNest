@@ -25,7 +25,7 @@ export async function GET(request: Request) {
   }
 
   const user = await upsertUser(auth.user);
-  if (user.role !== 'driver' && user.role !== 'both') {
+  if (user.role !== 'driver') {
     return Response.json(
       { error: 'Forbidden: driver role is required to view driver ride requests.' },
       { status: 403 }
@@ -58,7 +58,6 @@ export async function GET(request: Request) {
 
     return {
       ...ride,
-      startOtp: undefined,
       clusterScore: scored?.totalScore ?? ride.matchScore,
       scoreExplanation: scored?.explanation ?? ride.matchExplanation,
       scoreBreakdown: scored

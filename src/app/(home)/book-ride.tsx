@@ -5,6 +5,7 @@ import { ActivityIndicator, Platform, Pressable, ScrollView, Text, View } from '
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { RideMap } from '@/components/ride-map';
+import { getTranslations } from '@/constants/i18n';
 import { useClerkToken } from '@/hooks/use-clerk-token';
 import { RideNestApi } from '@/services/api';
 import { useRideStore } from '@/store/ride-store';
@@ -13,6 +14,8 @@ export default function BookRideScreen() {
   const getToken = useClerkToken();
 
   const {
+    language,
+    userRole,
     pickup,
     destination,
     liveLocation,
@@ -27,6 +30,7 @@ export default function BookRideScreen() {
     setPaymentMethod,
     setActiveBooking,
   } = useRideStore();
+  const t = getTranslations(language);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -43,6 +47,10 @@ export default function BookRideScreen() {
     [nearbyDrivers]
   );
 
+  if (userRole === 'driver') {
+    return <Redirect href="/(home)/driver" />;
+  }
+
   if (!pickup || !destination || !routeQuote) {
     return <Redirect href="/(home)/home" />;
   }
@@ -50,8 +58,7 @@ export default function BookRideScreen() {
   const estimate =
     routeQuote.estimates.find((e) => e.tierId === selectedTier) ?? routeQuote.estimates[0];
   const stripeAvailable = Boolean(serviceHealth?.services.stripeConfigured);
-  const effectivePaymentMethod =
-    !stripeAvailable && paymentMethod === 'stripe' ? 'cash' : paymentMethod;
+  const effectivePaymentMethod = !stripeAvailable ? 'cash' : paymentMethod;
 
   const handleConfirmAndPay = async () => {
     setErrorMessage(null);
@@ -106,16 +113,16 @@ export default function BookRideScreen() {
   };
 
   return (
-    <SafeAreaView className="flex-1 bg-slate-50">
+    <SafeAreaView className="flex-1" style={{ backgroundColor: '#F6F8F5' }}>
       <View className="mx-auto w-full max-w-xl flex-1">
         <View className="flex-row items-center justify-between px-5 py-3">
           <Pressable
             accessibilityRole="button"
             onPress={() => router.back()}
             className="h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white">
-            <Text className="text-2xl font-bold text-slate-700">‹</Text>
+            <Text className="text-2xl font-bold text-[#111827]">‹</Text>
           </Pressable>
-          <Text className="text-base font-extrabold text-slate-900">Confirm & Pay</Text>
+          <Text className="text-base font-extrabold text-[#111827]">{t.confirmAndPayTitle}</Text>
           <View className="w-10" />
         </View>
 
@@ -140,16 +147,14 @@ export default function BookRideScreen() {
           {/* Trip summary */}
           <View className="mt-4 rounded-3xl border border-slate-200 bg-white p-4">
             <View className="flex-row items-center justify-between">
-              <Text className="text-xs font-extrabold uppercase tracking-wider text-slate-400">
+              <Text className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
                 {bookingType === 'advance'
                   ? `Advance Booking (${hoursAhead}h ahead)`
                   : 'Instant Ride'}
               </Text>
-              <Text className="text-xs font-bold text-emerald-700">
-                {routeQuote.cluster.name}
-              </Text>
+              <Text className="text-xs font-bold text-[#0E7A5A]">{routeQuote.cluster.name}</Text>
             </View>
-            <Text className="mt-2 text-sm font-extrabold text-slate-900">
+            <Text className="mt-2 text-sm font-extrabold text-[#111827]">
               {pickup.label} → {destination.label}
             </Text>
             <Text className="mt-1 text-xs text-slate-500">
@@ -159,58 +164,54 @@ export default function BookRideScreen() {
             </Text>
             {estimate.poolEligible ? (
               <View className="mt-2.5 rounded-xl bg-emerald-50 p-2.5">
-                <Text className="text-xs font-bold text-emerald-800">
+                <Text className="text-xs font-bold text-emerald-900">
                   Shared Ride Match Found — Price Unchanged (₹{estimate.fareInr})
                 </Text>
-                <Text className="mt-0.5 text-[11px] text-emerald-700">
+                <Text className="mt-0.5 text-[11px] text-emerald-800">
                   {estimate.poolRuleSummary}
                 </Text>
               </View>
             ) : null}
           </View>
 
-          {/* Payment selector */}
-          <Text className="mt-5 text-sm font-extrabold text-slate-900">Payment Method</Text>
+          {/* Payment selector (auto-selects Pay Driver Cash cleanly when Stripe key not configured) */}
+          <Text className="mt-5 text-sm font-extrabold text-[#111827]">{t.paymentMethod}</Text>
           <View className="mt-2 gap-2.5">
             <Pressable
-              onPress={() => setPaymentMethod('stripe')}
-              className={`rounded-2xl border p-4 ${
-                paymentMethod === 'stripe'
-                  ? 'border-blue-600 bg-blue-50/70'
-                  : 'border-slate-200 bg-white'
-              }`}>
+              onPress={() => setPaymentMethod('cash')}
+              className="rounded-xl border p-4"
+              style={{
+                borderColor: effectivePaymentMethod === 'cash' ? '#0E7A5A' : '#E2E8F0',
+                backgroundColor: effectivePaymentMethod === 'cash' ? '#F0FDF9' : '#FFFFFF',
+              }}>
               <View className="flex-row items-center justify-between">
-                <Text className="text-sm font-extrabold text-slate-900">
-                  Stripe Online Payment
-                </Text>
-                <Text className="text-xs font-bold text-blue-700">
-                  {stripeAvailable ? 'Ready' : 'Key Required'}
+                <Text className="text-sm font-extrabold text-[#111827]">{t.cashOption}</Text>
+                <Text className="text-xs font-bold text-[#0E7A5A]">
+                  {effectivePaymentMethod === 'cash' ? 'Selected (Default)' : 'Select'}
                 </Text>
               </View>
-              <Text className="mt-1 text-xs text-slate-600">
-                {stripeAvailable
-                  ? 'Opens Stripe Checkout and verifies payment status on the server before marking paid.'
-                  : 'STRIPE_SECRET_KEY is not configured on the server yet. Select Cash below to complete demo booking without a fake payment.'}
-              </Text>
+              <Text className="mt-1 text-xs text-slate-600">{t.cashDesc}</Text>
             </Pressable>
 
-            <Pressable
-              onPress={() => setPaymentMethod('cash')}
-              className={`rounded-2xl border p-4 ${
-                effectivePaymentMethod === 'cash'
-                  ? 'border-blue-600 bg-blue-50/70'
-                  : 'border-slate-200 bg-white'
-              }`}>
-              <View className="flex-row items-center justify-between">
-                <Text className="text-sm font-extrabold text-slate-900">
-                  Pay Driver (Cash)
+            {stripeAvailable ? (
+              <Pressable
+                onPress={() => setPaymentMethod('stripe')}
+                className="rounded-xl border p-4"
+                style={{
+                  borderColor: effectivePaymentMethod === 'stripe' ? '#0E7A5A' : '#E2E8F0',
+                  backgroundColor: effectivePaymentMethod === 'stripe' ? '#F0FDF9' : '#FFFFFF',
+                }}>
+                <View className="flex-row items-center justify-between">
+                  <Text className="text-sm font-extrabold text-[#111827]">
+                    Stripe Online Payment
+                  </Text>
+                  <Text className="text-xs font-bold text-[#0E7A5A]">Ready</Text>
+                </View>
+                <Text className="mt-1 text-xs text-slate-600">
+                  Opens Stripe Checkout and verifies payment status on the server before marking paid.
                 </Text>
-                <Text className="text-xs font-bold text-emerald-700">Available</Text>
-              </View>
-              <Text className="mt-1 text-xs text-slate-600">
-                Saves the validated booking in the database with payment pending until trip completion.
-              </Text>
-            </Pressable>
+              </Pressable>
+            ) : null}
           </View>
 
           {errorMessage ? (
@@ -223,26 +224,21 @@ export default function BookRideScreen() {
         <View className="border-t border-slate-200 bg-white px-5 py-3">
           <View className="mb-2 flex-row items-center justify-between">
             <Text className="text-xs font-semibold text-slate-500">Server-verified fare</Text>
-            <Text className="text-lg font-extrabold text-slate-900">₹{estimate.fareInr}</Text>
+            <Text className="text-lg font-extrabold text-[#111827]">₹{estimate.fareInr}</Text>
           </View>
           <Pressable
             accessibilityRole="button"
-            disabled={isSubmitting || (effectivePaymentMethod === 'stripe' && !stripeAvailable)}
+            disabled={isSubmitting}
             onPress={() => void handleConfirmAndPay()}
-            className={`items-center justify-center rounded-2xl py-3.5 ${
-              isSubmitting || (effectivePaymentMethod === 'stripe' && !stripeAvailable)
-                ? 'bg-blue-300'
-                : 'bg-blue-600'
-            }`}>
+            className="items-center justify-center rounded-xl py-3.5"
+            style={{ backgroundColor: '#0E7A5A', opacity: isSubmitting ? 0.65 : 1 }}>
             {isSubmitting ? (
               <ActivityIndicator color="#FFFFFF" />
             ) : (
               <Text className="text-sm font-extrabold text-white">
-                {paymentMethod === 'stripe'
-                  ? stripeAvailable
-                    ? `Pay ₹${estimate.fareInr} via Stripe`
-                    : 'Stripe Key Not Configured (Choose Cash)'
-                  : `Confirm Booking · ₹${estimate.fareInr}`}
+                {effectivePaymentMethod === 'stripe'
+                  ? `Pay ₹${estimate.fareInr} via Stripe`
+                  : `${t.confirmBookingBtn} · ₹${estimate.fareInr}`}
               </Text>
             )}
           </Pressable>

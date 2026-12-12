@@ -71,6 +71,10 @@ CREATE TABLE IF NOT EXISTS rides (
   payment_status TEXT NOT NULL DEFAULT 'unpaid' CHECK (payment_status IN ('unpaid', 'pending', 'paid', 'failed')),
   ride_status TEXT NOT NULL DEFAULT 'requested' CHECK (ride_status IN ('requested', 'pooled', 'accepted', 'in_progress', 'completed', 'cancelled')),
   start_otp TEXT,
+  driver_phone TEXT NOT NULL DEFAULT '',
+  cancel_reason TEXT,
+  rating INTEGER CHECK (rating IS NULL OR (rating >= 1 AND rating <= 5)),
+  rating_comment TEXT,
   match_score INTEGER NOT NULL DEFAULT 0,
   match_explanation TEXT NOT NULL DEFAULT '',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -106,7 +110,7 @@ CREATE TABLE IF NOT EXISTS return_tasks (
   detour_km NUMERIC(8, 2) NOT NULL,
   earning_inr INTEGER NOT NULL CHECK (earning_inr > 0),
   route_note TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'available' CHECK (status IN ('available', 'accepted', 'completed')),
+  status TEXT NOT NULL DEFAULT 'available' CHECK (status IN ('available', 'accepted', 'completed', 'skipped')),
   accepted_at TIMESTAMPTZ,
   completed_at TIMESTAMPTZ
 );

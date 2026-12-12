@@ -4,6 +4,7 @@ import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-nati
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { RideMap } from '@/components/ride-map';
+import { getTranslations } from '@/constants/i18n';
 import { useClerkToken } from '@/hooks/use-clerk-token';
 import { RideNestApi } from '@/services/api';
 import { useRideStore } from '@/store/ride-store';
@@ -14,6 +15,8 @@ export default function ChooseRiderScreen() {
   const getToken = useClerkToken();
 
   const {
+    language,
+    userRole,
     pickup,
     destination,
     liveLocation,
@@ -29,9 +32,20 @@ export default function ChooseRiderScreen() {
     setBookingType,
     setHoursAhead,
   } = useRideStore();
+  const t = getTranslations(language);
 
   const [isRefreshingQuote, setIsRefreshingQuote] = useState(false);
   const [quoteError, setQuoteError] = useState<string | null>(null);
+
+  const isAdvanceOnly = Boolean(
+    routeQuote && (routeQuote.advanceOnly || routeQuote.directions.distanceKm > 50)
+  );
+
+  useEffect(() => {
+    if (isAdvanceOnly && bookingType !== 'advance') {
+      setBookingType('advance');
+    }
+  }, [bookingType, isAdvanceOnly, setBookingType]);
 
   useEffect(() => {
     if (!pickup || !destination) return;
@@ -48,8 +62,8 @@ export default function ChooseRiderScreen() {
           dropLng: destination.lng,
           pickupLabel: pickup.label,
           dropLabel: destination.label,
-          bookingType,
-          hoursAhead: bookingType === 'advance' ? hoursAhead : undefined,
+          bookingType: isAdvanceOnly ? 'advance' : bookingType,
+          hoursAhead: isAdvanceOnly || bookingType === 'advance' ? hoursAhead : undefined,
           seatsRequested,
         });
         if (active) setRouteQuote(quote);
@@ -69,6 +83,7 @@ export default function ChooseRiderScreen() {
     destination,
     getToken,
     hoursAhead,
+    isAdvanceOnly,
     pickup,
     seatsRequested,
     setRouteQuote,
@@ -86,6 +101,10 @@ export default function ChooseRiderScreen() {
     [nearbyDrivers]
   );
 
+  if (userRole === 'driver') {
+    return <Redirect href="/(home)/driver" />;
+  }
+
   if (!pickup || !destination || !routeQuote) {
     return <Redirect href="/(home)/home" />;
   }
@@ -94,7 +113,7 @@ export default function ChooseRiderScreen() {
     routeQuote.estimates.find((item) => item.tierId === selectedTier) ?? routeQuote.estimates[0];
 
   return (
-    <SafeAreaView className="flex-1 bg-slate-50">
+    <SafeAreaView className="flex-1" style={{ backgroundColor: '#F6F8F5' }}>
       <View className="mx-auto w-full max-w-xl flex-1">
         {/* Top bar */}
         <View className="flex-row items-center justify-between px-5 py-3">
@@ -102,10 +121,10 @@ export default function ChooseRiderScreen() {
             accessibilityRole="button"
             onPress={() => router.back()}
             className="h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white">
-            <Text className="text-2xl font-bold text-slate-700">‹</Text>
+            <Text className="text-2xl font-bold text-[#111827]">‹</Text>
           </Pressable>
           <View className="items-center">
-            <Text className="text-base font-extrabold text-slate-900">Choose Ride & Schedule</Text>
+            <Text className="text-base font-extrabold text-[#111827]">{t.chooseDriverTitle}</Text>
             <Text className="text-[11px] text-slate-500">
               {routeQuote.cluster.name} · {routeQuote.cluster.corridor}
             </Text>
@@ -113,9 +132,7 @@ export default function ChooseRiderScreen() {
           <View className="w-10" />
         </View>
 
-        <ScrollView
-          contentContainerClassName="px-5 pb-6"
-          showsVerticalScrollIndicator={false}>
+        <ScrollView contentContainerClassName="px-5 pb-6" showsVerticalScrollIndicator={false}>
           <RideMap
             pickupLat={pickup.lat}
             pickupLng={pickup.lng}
@@ -133,23 +150,43 @@ export default function ChooseRiderScreen() {
             clusterName={routeQuote.cluster.name}
           />
 
+          {/* > 50 km Rule Banner */}
+          {isAdvanceOnly ? (
+            <View className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 p-3.5">
+              <Text className="text-xs font-extrabold uppercase tracking-wider text-amber-900">
+                Advance Booking Only ({routeQuote.directions.distanceKm.toFixed(1)} km)
+              </Text>
+              <Text className="mt-0.5 text-xs text-amber-800">
+                Trips over 50 km require Advance Booking (2–24 hours ahead) for rural cluster scheduling. Instant Booking is disabled.
+              </Text>
+            </View>
+          ) : null}
+
           {/* Booking Type */}
-          <Text className="mt-5 text-sm font-extrabold text-slate-900">Booking Mode</Text>
+          <Text className="mt-5 text-sm font-extrabold text-[#111827]">{t.bookingMode}</Text>
           <View className="mt-2 flex-row gap-2.5">
             {(['instant', 'advance'] as const).map((mode) => {
               const active = bookingType === mode;
+              const disabled = mode === 'instant' && isAdvanceOnly;
               return (
                 <Pressable
                   key={mode}
+                  disabled={disabled}
                   onPress={() => setBookingType(mode)}
-                  className={`flex-1 rounded-2xl border p-3.5 ${
-                    active ? 'border-emerald-600 bg-emerald-50' : 'border-slate-200 bg-white'
-                  }`}>
+                  className="flex-1 rounded-xl border p-3.5"
+                  style={{
+                    borderColor: active ? '#0E7A5A' : '#E2E8F0',
+                    backgroundColor: active ? '#F0FDF9' : '#FFFFFF',
+                    opacity: disabled ? 0.45 : 1,
+                  }}>
                   <Text
-                    className={`text-sm font-extrabold ${
-                      active ? 'text-emerald-800' : 'text-slate-700'
-                    }`}>
-                    {mode === 'instant' ? 'Instant Ride' : 'Advance Pool (2–24h)'}
+                    className="text-sm font-extrabold"
+                    style={{ color: active ? '#0E7A5A' : '#111827' }}>
+                    {mode === 'instant'
+                      ? disabled
+                        ? 'Instant (Disabled >50km)'
+                        : t.instantRide
+                      : t.advancePool}
                   </Text>
                   <Text className="mt-1 text-[11px] text-slate-500">
                     {mode === 'instant'
@@ -165,22 +202,22 @@ export default function ChooseRiderScreen() {
           {bookingType === 'advance' ? (
             <View className="mt-3 rounded-2xl border border-slate-200 bg-white p-3.5">
               <View className="flex-row items-center justify-between">
-                <Text className="text-xs font-extrabold text-slate-800">
+                <Text className="text-xs font-extrabold text-[#111827]">
                   Schedule pickup ({hoursAhead} hours ahead)
                 </Text>
                 <View className="flex-row items-center gap-2">
                   <Pressable
                     onPress={() => setHoursAhead(Math.max(2, hoursAhead - 1))}
                     className="h-7 w-7 items-center justify-center rounded-lg bg-slate-100">
-                    <Text className="text-sm font-extrabold text-slate-800">−</Text>
+                    <Text className="text-sm font-extrabold text-[#111827]">−</Text>
                   </Pressable>
-                  <Text className="w-9 text-center text-xs font-extrabold text-emerald-700">
+                  <Text className="w-9 text-center text-xs font-extrabold text-[#0E7A5A]">
                     {hoursAhead}h
                   </Text>
                   <Pressable
                     onPress={() => setHoursAhead(Math.min(24, hoursAhead + 1))}
                     className="h-7 w-7 items-center justify-center rounded-lg bg-slate-100">
-                    <Text className="text-sm font-extrabold text-slate-800">+</Text>
+                    <Text className="text-sm font-extrabold text-[#111827]">+</Text>
                   </Pressable>
                 </View>
               </View>
@@ -190,13 +227,13 @@ export default function ChooseRiderScreen() {
                   <Pressable
                     key={hours}
                     onPress={() => setHoursAhead(hours)}
-                    className={`rounded-xl px-3 py-1.5 ${
-                      hoursAhead === hours ? 'bg-emerald-700' : 'bg-slate-100'
-                    }`}>
+                    className="rounded-xl px-3 py-1.5"
+                    style={{
+                      backgroundColor: hoursAhead === hours ? '#0E7A5A' : '#F1F5F9',
+                    }}>
                     <Text
-                      className={`text-xs font-bold ${
-                        hoursAhead === hours ? 'text-white' : 'text-slate-700'
-                      }`}>
+                      className="text-xs font-bold"
+                      style={{ color: hoursAhead === hours ? '#FFFFFF' : '#111827' }}>
                       {hours}h
                     </Text>
                   </Pressable>
@@ -210,13 +247,13 @@ export default function ChooseRiderScreen() {
                     <Pressable
                       key={count}
                       onPress={() => setSeatsRequested(count)}
-                      className={`h-7 w-7 items-center justify-center rounded-lg ${
-                        seatsRequested === count ? 'bg-blue-600' : 'bg-slate-100'
-                      }`}>
+                      className="h-7 w-7 items-center justify-center rounded-lg"
+                      style={{
+                        backgroundColor: seatsRequested === count ? '#0E7A5A' : '#F1F5F9',
+                      }}>
                       <Text
-                        className={`text-xs font-extrabold ${
-                          seatsRequested === count ? 'text-white' : 'text-slate-700'
-                        }`}>
+                        className="text-xs font-extrabold"
+                        style={{ color: seatsRequested === count ? '#FFFFFF' : '#111827' }}>
                         {count}
                       </Text>
                     </Pressable>
@@ -232,8 +269,8 @@ export default function ChooseRiderScreen() {
 
           {/* Ride Options */}
           <View className="mt-5 flex-row items-center justify-between">
-            <Text className="text-sm font-extrabold text-slate-900">Available Ride Tiers</Text>
-            {isRefreshingQuote ? <ActivityIndicator size="small" color="#0286FF" /> : null}
+            <Text className="text-sm font-extrabold text-[#111827]">{t.availableVehicles}</Text>
+            {isRefreshingQuote ? <ActivityIndicator size="small" color="#0E7A5A" /> : null}
           </View>
 
           <View className="mt-2 gap-2.5">
@@ -245,29 +282,30 @@ export default function ChooseRiderScreen() {
                   key={option.tierId}
                   disabled={disabledSeats}
                   onPress={() => setSelectedTier(option.tierId)}
-                  className={`rounded-2xl border p-3.5 ${
-                    isSelected
-                      ? 'border-blue-600 bg-blue-50/70'
-                      : 'border-slate-200 bg-white'
-                  } ${disabledSeats ? 'opacity-45' : ''}`}>
+                  className="rounded-xl border p-3.5"
+                  style={{
+                    borderColor: isSelected ? '#0E7A5A' : '#E2E8F0',
+                    backgroundColor: isSelected ? '#F0FDF9' : '#FFFFFF',
+                    opacity: disabledSeats ? 0.45 : 1,
+                  }}>
                   <View className="flex-row items-center justify-between">
                     <View className="flex-row items-center gap-3">
                       <View className="h-11 w-11 items-center justify-center rounded-xl bg-slate-100">
                         <Text className="text-xl">{option.icon}</Text>
                       </View>
                       <View>
-                        <Text className="text-sm font-extrabold text-slate-900">{option.name}</Text>
+                        <Text className="text-sm font-extrabold text-[#111827]">{option.name}</Text>
                         <Text className="text-xs text-slate-500">
                           {option.eta} away · {option.seats}
                         </Text>
                       </View>
                     </View>
                     <View className="items-end">
-                      <Text className="text-base font-extrabold text-slate-900">
+                      <Text className="text-base font-extrabold text-[#111827]">
                         ₹{option.fareInr}
                       </Text>
                       {option.poolEligible ? (
-                        <Text className="text-[10px] font-extrabold text-emerald-700">
+                        <Text className="text-[10px] font-extrabold text-[#0E7A5A]">
                           SHARED POOL READY
                         </Text>
                       ) : null}
@@ -287,10 +325,10 @@ export default function ChooseRiderScreen() {
           {/* Driver Match Transparency */}
           {routeQuote.topDriverMatch ? (
             <View className="mt-4 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5">
-              <Text className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-800">
+              <Text className="text-[10px] font-extrabold uppercase tracking-wider text-[#0E7A5A]">
                 Top Rural Cluster Driver Match · Score {routeQuote.topDriverMatch.totalScore}
               </Text>
-              <Text className="mt-1 text-sm font-extrabold text-slate-900">
+              <Text className="mt-1 text-sm font-extrabold text-[#111827]">
                 {routeQuote.topDriverMatch.driver.name} ({routeQuote.topDriverMatch.driver.vehicleNumber})
               </Text>
               <Text className="mt-0.5 text-xs text-slate-700">
@@ -306,9 +344,10 @@ export default function ChooseRiderScreen() {
             accessibilityRole="button"
             disabled={!selectedEstimate || seatsRequested > selectedEstimate.capacity}
             onPress={() => router.push('/(home)/book-ride')}
-            className="items-center justify-center rounded-2xl bg-blue-600 py-3.5">
+            className="items-center justify-center rounded-xl py-3.5"
+            style={{ backgroundColor: '#0E7A5A' }}>
             <Text className="text-sm font-extrabold text-white">
-              Continue · ₹{selectedEstimate?.fareInr ?? 0} ({selectedEstimate?.name ?? 'Ride'})
+              {t.continueToConfirm} · ₹{selectedEstimate?.fareInr ?? 0} ({selectedEstimate?.name ?? 'Ride'})
             </Text>
           </Pressable>
         </View>

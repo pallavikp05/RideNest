@@ -36,6 +36,9 @@ type RideMapProps = {
   routeSource?: 'osm_osrm' | 'haversine_estimate';
   clusterName?: string;
   pickTarget?: 'pickup' | 'drop' | null;
+  movingDriverLat?: number;
+  movingDriverLng?: number;
+  movingDriverLabel?: string;
   onMapPick?: (lat: number, lng: number) => void;
 };
 
@@ -143,11 +146,15 @@ export function RideMap({
   routeSource,
   clusterName,
   pickTarget,
+  movingDriverLat,
+  movingDriverLng,
+  movingDriverLabel,
   onMapPick,
 }: RideMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<LeafletMap | null>(null);
   const layersRef = useRef<{ remove: () => void }[]>([]);
+  const movingLayerRef = useRef<{ remove: () => void } | null>(null);
   const onMapPickRef = useRef(onMapPick);
 
   useEffect(() => {
@@ -261,12 +268,32 @@ export function RideMap({
             pt.longitude,
           ]);
           const line = L.polyline(latlngs, {
-            color: '#0286FF',
+            color: '#2563EB',
             weight: 5,
-            opacity: 0.9,
+            opacity: 0.92,
           }).addTo(map);
           layersRef.current.push(line);
           map.fitBounds(line.getBounds(), { padding: [28, 28] });
+        } else if (
+          pickupLat !== undefined &&
+          pickupLng !== undefined &&
+          dropLat !== undefined &&
+          dropLng !== undefined
+        ) {
+          const line = L.polyline(
+            [
+              [pickupLat, pickupLng],
+              [dropLat, dropLng],
+            ],
+            {
+              color: '#2563EB',
+              weight: 5,
+              opacity: 0.9,
+              dashArray: '8 6',
+            }
+          ).addTo(map);
+          layersRef.current.push(line);
+          map.fitBounds(line.getBounds(), { padding: [32, 32] });
         } else if (fitPoints.length > 1) {
           map.fitBounds(L.latLngBounds(fitPoints), { padding: [36, 36] });
         } else if (fitPoints.length === 1) {
@@ -300,7 +327,41 @@ export function RideMap({
   ]);
 
   useEffect(() => {
+    let active = true;
+    loadLeaflet()
+      .then((L) => {
+        if (!active || !mapRef.current) return;
+        if (movingLayerRef.current) {
+          movingLayerRef.current.remove();
+          movingLayerRef.current = null;
+        }
+        if (movingDriverLat !== undefined && movingDriverLng !== undefined) {
+          const icon = L.divIcon({
+            className: 'ridenest-moving-driver',
+            html: `<div style="display:flex;align-items:center;justify-content:center;min-width:34px;height:30px;padding:0 8px;border-radius:9999px;background:#0E7A5A;color:#fff;font-weight:800;font-size:11px;border:3px solid #FFFFFF;box-shadow:0 3px 10px rgba(14,122,90,0.55);white-space:nowrap;">LIVE DRV</div>`,
+            iconSize: [58, 30],
+            iconAnchor: [29, 15],
+          });
+          movingLayerRef.current = L.marker([movingDriverLat, movingDriverLng], { icon })
+            .bindPopup(movingDriverLabel ?? 'Driver en route (Live)')
+            .addTo(mapRef.current);
+        }
+      })
+      .catch(() => {
+        // Ignore live marker updates if map not ready yet
+      });
+
     return () => {
+      active = false;
+    };
+  }, [movingDriverLabel, movingDriverLat, movingDriverLng]);
+
+  useEffect(() => {
+    return () => {
+      if (movingLayerRef.current) {
+        movingLayerRef.current.remove();
+        movingLayerRef.current = null;
+      }
       if (mapRef.current) {
         mapRef.current.remove();
         mapRef.current = null;
@@ -312,7 +373,7 @@ export function RideMap({
     return (
       <View className="overflow-hidden rounded-3xl border border-slate-200 bg-white">
         {pickTarget ? (
-          <View className="bg-blue-600 px-3 py-1.5">
+          <View className="px-3 py-1.5" style={{ backgroundColor: '#0E7A5A' }}>
             <Text className="text-center text-xs font-bold text-white">
               Click anywhere on OpenStreetMap to set {pickTarget === 'pickup' ? 'Pickup' : 'Drop-off'}
             </Text>

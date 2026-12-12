@@ -12,11 +12,27 @@ export type VillageCluster = {
   corridors: readonly string[];
 };
 
+export const DEFAULT_RURAL_ROUTE = {
+  pickup: {
+    label: 'Hassan Town Bus Stand',
+    lat: 13.0072,
+    lng: 76.0962,
+    source: 'osm_nominatim' as const,
+  },
+  destination: {
+    label: 'Mosale Hosahalli',
+    lat: 12.9278,
+    lng: 76.1665,
+    source: 'osm_nominatim' as const,
+  },
+  approxKm: 12.4,
+};
+
 export const VILLAGE_CLUSTERS: readonly VillageCluster[] = [
   {
     id: 'north-zone',
-    name: 'North Zone Cluster',
-    villages: ['North Corridor', 'Hebbal', 'Yelahanka'],
+    name: 'Hoskote North Cluster',
+    villages: ['Hoskote North', 'Hebbal', 'Yelahanka'],
     centerLat: 13.0358,
     centerLng: 77.597,
     marketDays: [1, 4],
@@ -24,8 +40,8 @@ export const VILLAGE_CLUSTERS: readonly VillageCluster[] = [
   },
   {
     id: 'central-zone',
-    name: 'Central Zone Cluster',
-    villages: ['Central Corridor', 'Majestic', 'MG Road'],
+    name: 'Hoskote Central Hub',
+    villages: ['Hoskote Central', 'Majestic', 'MG Road'],
     centerLat: 12.9716,
     centerLng: 77.5946,
     marketDays: [2, 5],
@@ -33,8 +49,8 @@ export const VILLAGE_CLUSTERS: readonly VillageCluster[] = [
   },
   {
     id: 'south-zone',
-    name: 'South Zone Cluster',
-    villages: ['South Corridor', 'Koramangala', 'Jayanagar'],
+    name: 'Hoskote South Cluster',
+    villages: ['Hoskote South', 'Koramangala', 'Jayanagar'],
     centerLat: 12.9352,
     centerLng: 77.6245,
     marketDays: [3, 6],
@@ -44,8 +60,8 @@ export const VILLAGE_CLUSTERS: readonly VillageCluster[] = [
 
 export const SEED_DRIVER_OFFSETS: Record<string, { dLat: number; dLng: number; clusterId: string }> = {
   drv_ramesh: { dLat: 0.008, dLng: 0.009, clusterId: 'central-zone' },
-  drv_arjun: { dLat: 0.026, dLng: 0.011, clusterId: 'north-zone' },
-  drv_suresh: { dLat: -0.021, dLng: -0.013, clusterId: 'south-zone' },
+  drv_priya: { dLat: 0.024, dLng: 0.011, clusterId: 'north-zone' },
+  drv_anil: { dLat: -0.021, dLng: -0.013, clusterId: 'south-zone' },
   drv_karthik: { dLat: -0.007, dLng: 0.018, clusterId: 'central-zone' },
 };
 
@@ -64,7 +80,7 @@ export function buildLocalClusters(
   }
 
   const rawPrefix = areaName?.split(',')[0]?.trim();
-  const prefix = rawPrefix && rawPrefix.length <= 24 ? `${rawPrefix} ` : 'Local ';
+  const prefix = rawPrefix && rawPrefix.length <= 24 ? `${rawPrefix} ` : 'Hoskote ';
 
   return [
     {

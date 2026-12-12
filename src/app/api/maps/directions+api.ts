@@ -142,6 +142,7 @@ export async function POST(request: Request) {
 
   return Response.json({
     directions,
+    advanceOnly: directions.distanceKm > 50,
     cluster: {
       id: cluster.id,
       name: cluster.name,
